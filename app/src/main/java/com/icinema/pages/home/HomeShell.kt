@@ -14,6 +14,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import com.icinema.pages.home.components.DownloadHeaderAction
 import com.icinema.pages.home.components.HomeBottomNavigation
 import com.icinema.pages.home.components.PageHeader
 import com.icinema.pages.home.discover.DiscoverPage
@@ -61,6 +62,12 @@ internal fun HomeShell(
                             )
                         }
                     } else if (selectedTab == HomeTab.Mine) {
+                        DownloadHeaderAction(
+                            activeCount = state.downloadActiveCount,
+                            running = state.downloadRunning,
+                            progress = state.downloadProgress,
+                            onClick = onOpenDownloads
+                        )
                         IconButton(onClick = onOpenAdFilter) {
                             Icon(
                                 imageVector = Icons.Outlined.Block,

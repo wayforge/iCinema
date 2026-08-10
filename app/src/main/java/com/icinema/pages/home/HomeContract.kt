@@ -41,7 +41,12 @@ object HomeContract {
         val searchHistory: List<String> = emptyList(),
         val hotKeywords: List<String> = emptyList(),
         val recommendedVideos: List<Video> = emptyList(),
-        val sortMode: SortMode = SortMode.Latest
+        val sortMode: SortMode = SortMode.Latest,
+        /** running + queued download tasks */
+        val downloadActiveCount: Int = 0,
+        val downloadRunning: Boolean = false,
+        /** 0–100 for the primary running task (or 0 if only queued) */
+        val downloadProgress: Int = 0
     ) {
         val discoverState: VideoSectionState
             get() = discoverStates[selectedCategoryId] ?: VideoSectionState()
@@ -141,5 +146,11 @@ object HomeContract {
         ) : Mutation
 
         data class SortChanged(val sortMode: SortMode) : Mutation
+
+        data class DownloadStatusChanged(
+            val activeCount: Int,
+            val running: Boolean,
+            val progress: Int
+        ) : Mutation
     }
 }

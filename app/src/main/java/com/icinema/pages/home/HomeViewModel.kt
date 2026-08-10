@@ -3,7 +3,9 @@ package com.icinema.pages.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.icinema.domain.model.Category
+import com.icinema.domain.model.DownloadTask
 import com.icinema.pages.category.CategorySelectionStore
+import com.icinema.pages.download.EpisodeDownloadManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
@@ -18,7 +20,8 @@ import kotlinx.coroutines.launch
 class HomeViewModel @Inject constructor(
     private val bizPort: HomeBizPort,
     private val reducer: HomeReducer,
-    private val categorySelectionStore: CategorySelectionStore
+    private val categorySelectionStore: CategorySelectionStore,
+    private val downloadManager: EpisodeDownloadManager
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(HomeContract.UiState())
@@ -33,6 +36,29 @@ class HomeViewModel @Inject constructor(
         handleIntent(HomeContract.UiIntent.LoadContinueWatching)
         handleIntent(HomeContract.UiIntent.LoadSearchSuggestions)
         handleIntent(HomeContract.UiIntent.LoadRecommendations)
+        observeDownloadStatus()
+    }
+
+    private fun observeDownloadStatus() {
+        viewModelScope.launch {
+            downloadManager.tasks.collect { tasks ->
+                val active = tasks.filter {
+                    it.status == DownloadTask.STATUS_RUNNING ||
+                        it.status == DownloadTask.STATUS_QUEUED
+                }
+                val running = active.filter { it.status == DownloadTask.STATUS_RUNNING }
+                val progress = running.firstOrNull()?.progress
+                    ?: active.firstOrNull()?.progress
+                    ?: 0
+                commit(
+                    HomeContract.Mutation.DownloadStatusChanged(
+                        activeCount = active.size,
+                        running = running.isNotEmpty(),
+                        progress = progress
+                    )
+                )
+            }
+        }
     }
 
     private fun loadCategories() {

@@ -197,6 +197,14 @@ class HomeReducer @Inject constructor() {
             is HomeContract.Mutation.SortChanged -> {
                 current.copy(sortMode = mutation.sortMode)
             }
+
+            is HomeContract.Mutation.DownloadStatusChanged -> {
+                current.copy(
+                    downloadActiveCount = mutation.activeCount.coerceAtLeast(0),
+                    downloadRunning = mutation.running,
+                    downloadProgress = mutation.progress.coerceIn(0, 100)
+                )
+            }
         }
     }
 }
