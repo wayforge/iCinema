@@ -17,7 +17,7 @@ import com.icinema.util.Converters
 
 @Database(
     entities = [CategoryEntity::class, PlaybackHistoryEntity::class, FavoriteEntity::class, SearchHistoryEntity::class, DownloadTaskEntity::class],
-    version = 7,
+    version = 9,
     exportSchema = true
 )
 @TypeConverters(Converters::class)

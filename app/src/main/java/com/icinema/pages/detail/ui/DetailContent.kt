@@ -226,6 +226,9 @@ private fun DetailSuccessContent(
                         onIntent(DetailContract.UiIntent.OpenCastFlow(source, episode))
                     }
                 },
+                onDownloadEpisode = { episode ->
+                    onIntent(DetailContract.UiIntent.DownloadEpisode(episode))
+                },
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
         }

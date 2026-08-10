@@ -31,6 +31,7 @@ internal fun DetailPlaybackSection(
     onSelectEpisode: (Int) -> Unit,
     onCopyEpisodeLink: (label: String, url: String) -> Unit,
     onCastEpisode: (Int) -> Unit,
+    onDownloadEpisode: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -56,10 +57,12 @@ internal fun DetailPlaybackSection(
             } else {
                 val pickerItems = remember(currentEpisodes) {
                     currentEpisodes.mapIndexed { index, episode ->
+                        val isHls = episode.second.contains("m3u8", ignoreCase = true)
                         EpisodePickerItem(
                             index = index,
                             title = episode.first,
-                            canCast = episode.second.contains("m3u8", ignoreCase = true)
+                            canCast = isHls,
+                            canDownload = isHls
                         )
                     }
                 }
@@ -76,6 +79,7 @@ internal fun DetailPlaybackSection(
                         }
                     },
                     onCastEpisode = onCastEpisode,
+                    onDownloadEpisode = onDownloadEpisode,
                     showCastActions = true
                 )
             }

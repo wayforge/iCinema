@@ -7,9 +7,12 @@ import com.icinema.cast.CastMedia
 import com.icinema.domain.model.PlayableEpisode
 import com.icinema.domain.model.Video
 import com.icinema.domain.model.WatchHistoryItem
-import com.icinema.pages.player.core.hls.HlsSessionManager
+import com.icinema.pages.download.EpisodeDownloadManager
+import com.icinema.pages.player.core.hls.HlsPlaybackGateway
+import com.icinema.pages.player.core.hls.HlsProxyTarget
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -18,13 +21,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @HiltViewModel
 class DetailViewModel @Inject constructor(
     private val bizPort: DetailBizPort,
     private val reducer: DetailReducer,
     private val castController: CastController,
-    private val hlsSessionManager: HlsSessionManager
+    private val hlsPlaybackGateway: HlsPlaybackGateway,
+    private val downloadManager: EpisodeDownloadManager
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(DetailContract.UiState())
@@ -61,6 +66,46 @@ class DetailViewModel @Inject constructor(
             DetailContract.UiIntent.StopCasting -> stopCasting()
             DetailContract.UiIntent.ToggleFavorite -> toggleFavorite()
             DetailContract.UiIntent.ClearVideo -> clearVideo()
+            is DetailContract.UiIntent.DownloadEpisode -> downloadEpisode(intent.episodeIndex)
+        }
+    }
+
+    private fun downloadEpisode(episodeIndex: Int) {
+        val state = _uiState.value
+        val video = state.video ?: run {
+            emitEffect(DetailContract.UiEffect.ShowMessage("视频未加载"))
+            return
+        }
+        val sourceKey = state.selectedPlaySource
+            ?: video.playSources.firstOrNull()?.key
+            ?: run {
+                emitEffect(DetailContract.UiEffect.ShowMessage("无可用播放源"))
+                return
+            }
+        val source = video.playSources.firstOrNull { it.key == sourceKey }
+        val episode = source?.episodes?.firstOrNull { it.index == episodeIndex }
+            ?: source?.episodes?.getOrNull(episodeIndex)
+        if (episode == null) {
+            emitEffect(DetailContract.UiEffect.ShowMessage("剧集不存在"))
+            return
+        }
+        if (!episode.isHls) {
+            emitEffect(DetailContract.UiEffect.ShowMessage("仅支持 HLS/m3u8 下载"))
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            downloadManager.enqueue(
+                videoId = video.id,
+                videoName = video.name,
+                episodeTitle = episode.title.ifBlank { "第${episode.index + 1}集" },
+                episodeIndex = episode.index,
+                sourceKey = sourceKey,
+                sourceUrl = episode.url
+            ).onSuccess {
+                emitEffect(DetailContract.UiEffect.ShowMessage("已加入下载：${episode.title.ifBlank { "第${episode.index + 1}集" }}"))
+            }.onFailure { error ->
+                emitEffect(DetailContract.UiEffect.ShowMessage(error.message ?: "加入下载失败"))
+            }
         }
     }
 
@@ -127,12 +172,14 @@ class DetailViewModel @Inject constructor(
     }
 
     private fun openCastFlow(sourceKey: String, episodeIndex: Int) {
-        val media = buildCastMedia(sourceKey, episodeIndex)
-        if (media == null) {
+        val video = _uiState.value.video
+        val source = video?.playSources?.firstOrNull { it.key == sourceKey }
+        val episode = source?.episodes?.firstOrNull { it.index == episodeIndex }
+            ?: source?.episodes?.getOrNull(episodeIndex)
+        if (episode == null || !episode.isHls) {
             emitEffect(DetailContract.UiEffect.ShowMessage("当前剧集暂不支持投屏，仅支持 HLS/m3u8"))
             return
         }
-
         if (_uiState.value.selectedPlaySource != sourceKey) {
             commit(DetailContract.Mutation.PlaySourceChanged(sourceKey))
         }
@@ -145,6 +192,21 @@ class DetailViewModel @Inject constructor(
             )
         )
         startCastDiscovery()
+        // Register download task + warm cache while user picks a device.
+        viewModelScope.launch(Dispatchers.IO) {
+            val video = _uiState.value.video
+            if (video != null) {
+                downloadManager.ensureForPlayback(
+                    videoId = video.id,
+                    videoName = video.name,
+                    episodeTitle = episode.title.ifBlank { "第${episode.index + 1}集" },
+                    episodeIndex = episode.index,
+                    sourceKey = sourceKey,
+                    sourceUrl = episode.url
+                )
+            }
+            runCatching { hlsPlaybackGateway.prepare(episode.url, HlsProxyTarget.Lan) }
+        }
     }
 
     private fun startCastDiscovery() {
@@ -165,7 +227,7 @@ class DetailViewModel @Inject constructor(
                 null
             }
             if (media == null) {
-                emitEffect(DetailContract.UiEffect.ShowMessage("当前剧集暂不支持投屏"))
+                emitEffect(DetailContract.UiEffect.ShowMessage("片源准备失败或暂不支持投屏"))
                 return@launch
             }
 
@@ -195,6 +257,20 @@ class DetailViewModel @Inject constructor(
 
     private fun stopCasting() {
         viewModelScope.launch {
+            // Pause download tied to the cast episode when cast ends (no local player).
+            val state = _uiState.value
+            val sourceKey = state.pendingCastSourceKey ?: state.selectedPlaySource
+            val episodeIndex = state.pendingCastEpisodeIndex ?: state.selectedEpisode
+            val episodeUrl = state.video
+                ?.playSources
+                ?.firstOrNull { it.key == sourceKey }
+                ?.episodes
+                ?.let { eps ->
+                    eps.firstOrNull { it.index == episodeIndex } ?: eps.getOrNull(episodeIndex)
+                }
+                ?.url
+            episodeUrl?.let { downloadManager.pauseBySourceUrl(it) }
+
             castController.stopCasting()
                 .onSuccess {
                     commit(DetailContract.Mutation.CastSheetChanged(visible = false))
@@ -318,14 +394,24 @@ class DetailViewModel @Inject constructor(
         _uiEffect.trySend(effect)
     }
 
-    private fun buildCastMedia(sourceKey: String, episodeIndex: Int): CastMedia? {
+    private suspend fun buildCastMedia(sourceKey: String, episodeIndex: Int): CastMedia? {
         val video = _uiState.value.video ?: return null
         val source = video.playSources.firstOrNull { it.key == sourceKey } ?: return null
         val episode = source.episodes.firstOrNull { it.index == episodeIndex }
             ?: source.episodes.getOrNull(episodeIndex)
             ?: return null
         if (!episode.isHls) return null
-        val castUrl = runCatching { hlsSessionManager.prepareCastUrl(episode.url) }.getOrNull() ?: return null
+        val castUrl = withContext(Dispatchers.IO) {
+            downloadManager.ensureForPlayback(
+                videoId = video.id,
+                videoName = video.name,
+                episodeTitle = episode.title.ifBlank { "第${episode.index + 1}集" },
+                episodeIndex = episode.index,
+                sourceKey = sourceKey,
+                sourceUrl = episode.url
+            )
+            hlsPlaybackGateway.prepare(episode.url, HlsProxyTarget.Lan).getOrNull()?.playbackUrl
+        } ?: return null
 
         return CastMedia(
             url = castUrl,

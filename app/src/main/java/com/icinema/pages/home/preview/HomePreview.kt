@@ -48,6 +48,7 @@ private fun HomeShellPreview(selectedTab: HomeTab) {
             onOpenCategoryEditor = {},
             onOpenHistory = {},
             onOpenFavorite = {},
+            onOpenDownloads = {},
             onOpenAdFilter = {},
             onContinueWatchingClick = { _, _, _ -> },
             onSortChange = {},

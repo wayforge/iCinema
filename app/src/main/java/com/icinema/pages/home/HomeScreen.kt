@@ -18,6 +18,7 @@ fun HomeScreen(
     onOpenCategoryEditor: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenFavorite: () -> Unit,
+    onOpenDownloads: () -> Unit,
     onOpenAdFilter: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -73,6 +74,7 @@ fun HomeScreen(
         onOpenCategoryEditor = onOpenCategoryEditor,
         onOpenHistory = onOpenHistory,
         onOpenFavorite = onOpenFavorite,
+        onOpenDownloads = onOpenDownloads,
         onOpenAdFilter = onOpenAdFilter,
         onContinueWatchingClick = onContinueWatchingClick,
         onSortChange = { sortMode ->

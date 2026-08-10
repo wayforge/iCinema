@@ -24,13 +24,17 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
+/**
+ * L2: serve clean playlists/TS for local playback and cast.
+ * No ad rule matching here — reads L1 ingest ad set only.
+ */
 @Singleton
-class HlsProxyServer @Inject constructor(
+class HlsDeliveryProxy @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val manifestRewriter: HlsManifestRewriter,
     private val cache: HlsPersistentCache,
     private val adRuleStore: HlsAdRuleStore,
-    private val prefetchCoordinator: HlsPrefetchCoordinator
+    private val ingestEngine: HlsIngestEngine
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
@@ -95,21 +99,17 @@ class HlsProxyServer @Inject constructor(
                 videoTitle = videoTitle,
                 episodeTitle = episodeTitle
             )
-            // Immediately mark current playlist timeline so skip can work without waiting for prefetch.
-            prefetchCoordinator.markSegmentAsAd(target.playlistUrl, target.url)
-            prefetchCoordinator.classifyCachedSegment(target.playlistUrl, target.url)
+            ingestEngine.markSegmentAsAd(target.playlistUrl, target.url)
+            ingestEngine.classifyCachedSegment(target.playlistUrl, target.url)
+            cache.removeData(target.url)
             val shortHash = rule.contentSha256?.take(8)
             val message = when {
-                rule.matchScope == HlsAdMatchScope.GlobalFingerprint && shortHash != null ->
-                    "已标记广告（全局指纹 $shortHash，相同 TS 可跨视频）"
-                rule.matchScope == HlsAdMatchScope.GlobalFingerprint ->
-                    "已标记广告（全局指纹，相同 TS 可跨视频）"
+                shortHash != null ->
+                    "已标记广告（内容指纹 $shortHash，相同 TS 跨清单有效）"
                 fingerprint == null ->
-                    "已标记广告（仅本片有效，未写入全局指纹）"
-                rule.urlPattern != null ->
-                    "已标记广告，并生成同类片段过滤规则"
+                    "已标记广告（仅 URL，下载后补指纹可跨清单）"
                 else ->
-                    "已标记当前广告片段（仅本片）"
+                    "已标记广告（内容指纹，相同 TS 跨清单有效）"
             }
             MarkedHlsAdSegment(
                 rule = rule,
@@ -117,59 +117,6 @@ class HlsProxyServer @Inject constructor(
                 segmentEndPositionMs = target.endPositionMs(playbackPositionMs)
             )
         }
-    }
-
-    fun resolveAdDetectionCandidate(
-        originUrl: String,
-        playbackPositionMs: Long,
-        recordHit: Boolean = false
-    ): HlsAdDetectionCandidate? {
-        val target = resolveCurrentResource(originUrl, playbackPositionMs) ?: return null
-        // URL / known-url first — avoid hashing every TS on the hot path.
-        val urlMatched = adRuleStore.matchingAdRules(
-            playlistUrl = target.playlistUrl,
-            segmentUrl = target.url,
-            contentFingerprint = null,
-            recordHits = false
-        ).firstOrNull()
-        val contentFingerprint = if (urlMatched == null) {
-            cache.contentFingerprint(target.url)
-        } else {
-            null
-        }
-        val rule = urlMatched ?: adRuleStore.matchingAdRules(
-            playlistUrl = target.playlistUrl,
-            segmentUrl = target.url,
-            contentFingerprint = contentFingerprint,
-            recordHits = false
-        ).firstOrNull() ?: return null
-        if (recordHit) {
-            adRuleStore.matchingAdRules(
-                playlistUrl = target.playlistUrl,
-                segmentUrl = target.url,
-                contentFingerprint = contentFingerprint,
-                recordHits = true
-            )
-        }
-        // Cross-playlist learning: remember this URL after fingerprint/global hit.
-        if (rule.matchScope == HlsAdMatchScope.GlobalFingerprint || contentFingerprint != null) {
-            adRuleStore.rememberKnownAdUrl(
-                segmentUrl = target.url,
-                rule = rule,
-                contentFingerprint = contentFingerprint
-                    ?: rule.takeIf { it.hasContentFingerprint }?.let {
-                        HlsContentFingerprint(it.contentSha256!!, it.contentLength!!)
-                    }
-            )
-        }
-        return HlsAdDetectionCandidate(
-            rule = rule,
-            playlistUrl = target.playlistUrl,
-            segmentUrl = target.url,
-            segmentStartPositionMs = target.startPositionMs(),
-            segmentEndPositionMs = target.endPositionMs(playbackPositionMs),
-            contentFingerprint = contentFingerprint
-        )
     }
 
     private fun ensureSegmentFingerprint(segmentUrl: String): HlsContentFingerprint? {
@@ -268,34 +215,48 @@ class HlsProxyServer @Inject constructor(
 
     private fun serveManifest(socket: Socket, request: ProxyRequest) {
         val originUrl = request.query["u"] ?: throw IllegalArgumentException("missing url")
-        val cachedPlaylist = cache.cachedText(originUrl)
-        val upstreamRequest = Request.Builder().url(originUrl).get().build()
-        val upstreamResult = runCatching {
-            okHttpClient.newCall(upstreamRequest).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return@use UpstreamManifestResult.Failed(response.code)
+        // Prefer disk cache (download manager / prior ingest) — do not block play on upstream.
+        val cachedPlaylist = cache.cachedText(originUrl)?.takeIf { it.isNotBlank() }
+        var fromCache = cachedPlaylist != null
+        var playlist = cachedPlaylist
+        if (playlist == null) {
+            val upstreamResult = runCatching {
+                val upstreamRequest = Request.Builder().url(originUrl).get().build()
+                okHttpClient.newCall(upstreamRequest).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        return@use UpstreamManifestResult.Failed(response.code)
+                    }
+                    UpstreamManifestResult.Succeeded(response.body?.string().orEmpty())
                 }
-                UpstreamManifestResult.Succeeded(response.body?.string().orEmpty())
+            }
+            val upstreamManifest = upstreamResult.getOrNull() as? UpstreamManifestResult.Succeeded
+            playlist = upstreamManifest?.playlist?.takeIf { it.isNotBlank() }
+            if (playlist != null) {
+                runCatching { cache.writeText(originUrl, HLS_CONTENT_TYPE, playlist) }
+                fromCache = false
+            } else {
+                val statusCode =
+                    (upstreamResult.getOrNull() as? UpstreamManifestResult.Failed)?.statusCode ?: 503
+                writeTextResponse(
+                    socket.getOutputStream(),
+                    statusCode,
+                    "text/plain",
+                    "Manifest temporarily unavailable",
+                    request.method == "HEAD"
+                )
+                return
             }
         }
-        val upstreamManifest = upstreamResult.getOrNull() as? UpstreamManifestResult.Succeeded
-        val playlist = upstreamManifest?.playlist ?: cachedPlaylist
-        if (playlist == null) {
-            val statusCode = (upstreamResult.getOrNull() as? UpstreamManifestResult.Failed)?.statusCode ?: 503
-            writeTextResponse(socket.getOutputStream(), statusCode, "text/plain", "Manifest temporarily unavailable", request.method == "HEAD")
-            return
-        }
 
-        if (upstreamManifest != null) {
-            runCatching { cache.writeText(originUrl, HLS_CONTENT_TYPE, playlist) }
-        }
-        // Keep ads in the playlist so CDN sequential chains stay valid; skip is playback-layer + prefetch.
-        prefetchCoordinator.recordManifestSnapshot(originUrl, playlist)
+        // Fast path: snapshot + rewrite + respond. Never hash/classify on this thread —
+        // that starved Dispatchers.IO and delayed ExoPlayer's next m3u8/TS requests.
+        ingestEngine.recordManifestSnapshot(originUrl, playlist)
         val target = request.target
+        val adUrls = ingestEngine.knownAdResourceUrls(originUrl)
         val rewritten = manifestRewriter.rewrite(
             playlistUrl = originUrl,
             playlist = playlist,
-            knownAdResourceUrls = emptySet()
+            knownAdResourceUrls = adUrls
         ) { url, type ->
             proxyUrl(
                 originUrl = url,
@@ -305,18 +266,23 @@ class HlsProxyServer @Inject constructor(
                 accessToken = request.query[ACCESS_TOKEN_QUERY]
             )
         }
-        // Full sequential episode cache (including ad TS).
-        prefetchCoordinator.continueEpisodePrecache(
-            playlistUrl = originUrl,
-            playlist = playlist
+        Log.i(
+            TAG,
+            "serveManifest cache=$fromCache origin=${originUrl.take(96)} ads=${adUrls.size} " +
+                "outBytes=${rewritten.playlist.length} prefetch=${rewritten.prefetchUrls.size}"
         )
         writeTextResponse(
             output = socket.getOutputStream(),
             statusCode = 200,
             contentType = HLS_CONTENT_TYPE,
             body = rewritten.playlist,
-            headersOnly = request.method == "HEAD"
+            headersOnly = request.method == "HEAD",
+            cacheControl = "no-store"
         )
+        // Fill missing segments in background after response is out.
+        scope.launch {
+            ingestEngine.continueSession(originUrl, playlist)
+        }
     }
 
     private fun serveResource(socket: Socket, request: ProxyRequest) {
@@ -328,15 +294,12 @@ class HlsProxyServer @Inject constructor(
         val range = request.headers["range"]?.let(::parseRangeHeader)
         val cached = cache.cachedResource(originUrl)
         if (cached != null) {
+            // L2 only serves bytes. Classification is L1/download-manager ownership.
+            Log.i(TAG, "serveResource CACHE hit bytes=${cached.length} ${originUrl.takeLast(64)}")
             writeCachedResource(socket.getOutputStream(), cached, range, request.method == "HEAD")
-            if (isMediaResourceUrl(originUrl) && range == null) {
-                // Don't block the serve path on fingerprint/hash.
-                scope.launch {
-                    prefetchCoordinator.classifyCachedSegment(parentPlaylist, originUrl)
-                }
-            }
             return
         }
+        Log.i(TAG, "serveResource CACHE miss FETCH ${originUrl.takeLast(64)}")
         fetchResource(
             output = socket.getOutputStream(),
             originUrl = originUrl,
@@ -395,12 +358,7 @@ class HlsProxyServer @Inject constructor(
             responseBody.byteStream().use { input ->
                 cache.writeFromStream(originUrl, contentType, input, output)
             }
-            // Fingerprint off the serve path so the player read is not stalled.
-            if (isMediaResourceUrl(originUrl)) {
-                scope.launch {
-                    prefetchCoordinator.classifyCachedSegment(parentPlaylistUrl, originUrl)
-                }
-            }
+            // No classify here — L2 is delivery only. L1 drain/download owns fingerprint.
         }
     }
 
@@ -488,14 +446,21 @@ class HlsProxyServer @Inject constructor(
         statusCode: Int,
         contentType: String,
         body: String,
-        headersOnly: Boolean
+        headersOnly: Boolean,
+        cacheControl: String? = null
     ) {
         val bytes = body.toByteArray(Charsets.UTF_8)
+        val extras = if (cacheControl.isNullOrBlank()) {
+            emptyMap()
+        } else {
+            mapOf("Cache-Control" to cacheControl)
+        }
         writeBinaryHeaders(
             output = output,
             statusCode = statusCode,
             contentType = contentType,
             contentLength = bytes.size.toLong(),
+            extraHeaders = extras,
             headersOnly = headersOnly
         )
         if (!headersOnly) {
@@ -614,7 +579,7 @@ class HlsProxyServer @Inject constructor(
     }
 
     private fun resolveCurrentResource(originUrl: String, playbackPositionMs: Long): ResolvedAdCandidate? {
-        prefetchCoordinator.resolveSegment(originUrl, playbackPositionMs)?.let { resolved ->
+        ingestEngine.resolveSegment(originUrl, playbackPositionMs)?.let { resolved ->
             return ResolvedAdCandidate(
                 url = resolved.segment.url,
                 playlistUrl = resolved.playlistUrl,
@@ -734,7 +699,7 @@ class HlsProxyServer @Inject constructor(
     }
 
     private companion object {
-        private const val TAG = "iCinemaHlsProxy"
+        private const val TAG = "iCinemaHlsDelivery"
         private const val LOOPBACK_HOST = "127.0.0.1"
         private const val BIND_HOST = "0.0.0.0"
         private const val MANIFEST_PATH = "/hls/manifest"

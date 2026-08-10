@@ -1,6 +1,7 @@
 package com.icinema.pages.player
 
 import android.content.Context
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
@@ -10,9 +11,11 @@ import androidx.media3.common.Player as Media3Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.icinema.cast.CastController
 import com.icinema.cast.CastMedia
+import com.icinema.pages.download.EpisodeDownloadManager
 import com.icinema.pages.player.core.PlaybackMediaSourceFactory
 import com.icinema.pages.player.core.PlayerPreloadCoordinator
-import com.icinema.pages.player.core.hls.HlsSessionManager
+import com.icinema.pages.player.core.hls.HlsPlaybackGateway
+import com.icinema.pages.player.core.hls.HlsProxyTarget
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -36,8 +39,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 private const val PROGRESS_LOOP_INTERVAL_MS = 500L
 private const val PROGRESS_SAVE_INTERVAL_TICKS = 10
-private const val AD_DETECTION_DEDUP_WINDOW_MS = 30_000L
-private const val AD_SKIP_MIN_FORWARD_MS = 250L
 
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
@@ -46,7 +47,8 @@ class PlayerViewModel @Inject constructor(
     private val reducer: PlayerReducer,
     private val playbackMediaSourceFactory: PlaybackMediaSourceFactory,
     private val preloadCoordinator: PlayerPreloadCoordinator,
-    private val hlsSessionManager: HlsSessionManager,
+    private val hlsPlaybackGateway: HlsPlaybackGateway,
+    private val downloadManager: EpisodeDownloadManager,
     private val castController: CastController
 ) : ViewModel() {
 
@@ -77,8 +79,6 @@ class PlayerViewModel @Inject constructor(
     private var castProgressJob: Job? = null
     private var retriedPlaybackKey: String? = null
     private var shouldRefreshHomeOnExit: Boolean = false
-    private var lastDetectedAdSegmentUrl: String? = null
-    private var lastDetectedAdAtMs: Long = 0L
     private val scrubbing = AtomicBoolean(false)
 
     private val playerListener = object : Media3Player.Listener {
@@ -467,19 +467,32 @@ class PlayerViewModel @Inject constructor(
         }
 
         commit(PlayerContract.Mutation.ErrorChanged(null))
-        lastDetectedAdSegmentUrl = null
-        lastDetectedAdAtMs = 0L
-        val videoId = _uiState.value.videoId ?: 0L
+        val stateSnapshot = _uiState.value
+        val videoId = stateSnapshot.videoId ?: 0L
+        val videoName = stateSnapshot.video?.name.orEmpty()
 
-        val playbackUrl = withContext(Dispatchers.IO) {
-            preloadCoordinator.clearFor(
-                videoId = videoId,
-                sourceKey = sourceKey,
-                episodeIndex = episode.index
-            )
-            runCatching { hlsSessionManager.preparePlaybackUrl(episode.url) }
-                .getOrElse { episode.url }
+        val prepareResult = withContext(Dispatchers.IO) {
+            // Play goes through download module first so the task is visible and cache is shared.
+            if (videoId != 0L) {
+                downloadManager.ensureForPlayback(
+                    videoId = videoId,
+                    videoName = videoName.ifBlank { "视频" },
+                    episodeTitle = episode.title.ifBlank { "第${episode.index + 1}集" },
+                    episodeIndex = episode.index,
+                    sourceKey = sourceKey,
+                    sourceUrl = episode.url
+                ).onFailure { error ->
+                    Log.w("iCinemaPlayer", "ensure download failed: ${error.message}")
+                }
+            }
+            hlsPlaybackGateway.prepare(episode.url, HlsProxyTarget.Loopback)
         }
+        val playbackUrl = prepareResult.getOrElse { error ->
+            val message = error.message ?: "片源准备失败"
+            commit(PlayerContract.Mutation.ErrorChanged(message))
+            emitEffect(PlayerContract.UiEffect.ShowMessage(message))
+            return
+        }.playbackUrl
 
         withContext(Dispatchers.Main.immediate) {
             player.stop()
@@ -595,7 +608,7 @@ class PlayerViewModel @Inject constructor(
             }
             // Download/hash TS on IO — never on main.
             val result = withContext(Dispatchers.IO) {
-                hlsSessionManager.markCurrentSegmentAsAd(
+                hlsPlaybackGateway.markCurrentSegmentAsAd(
                     originUrl = episode.url,
                     playbackPositionMs = playbackPositionMs,
                     videoTitle = state.video?.name.orEmpty(),
@@ -665,13 +678,6 @@ class PlayerViewModel @Inject constructor(
                 val snapshot = capturePlaybackSnapshot()
                 if (snapshot != null) {
                     publishProgressFromSnapshot(snapshot)
-                    val skipAction = resolveAdSkipAction(snapshot)
-                    if (skipAction != null) {
-                        val recorded = prepareAdSkipRecord(skipAction)
-                        withContext(Dispatchers.Main.immediate) {
-                            applyAdSkipOnMain(skipAction, recorded)
-                        }
-                    }
                 }
                 saveTick += 1
                 if (saveTick >= PROGRESS_SAVE_INTERVAL_TICKS && snapshot != null) {
@@ -701,20 +707,6 @@ class PlayerViewModel @Inject constructor(
         val videoTitle: String,
         val isCasting: Boolean,
         val isHls: Boolean
-    )
-
-    private data class AdSkipAction(
-        val seekToMs: Long,
-        val dedupeKey: String,
-        val recordOriginPositionMs: Long,
-        val episodeUrl: String,
-        val episodeTitle: String,
-        val videoTitle: String,
-        val showToast: Boolean
-    )
-
-    private data class AdSkipRecord(
-        val candidate: com.icinema.pages.player.core.hls.HlsAdDetectionCandidate?
     )
 
     /** Player getters must run on main. */
@@ -762,87 +754,6 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Background-only resolve. No ExoPlayer calls, no UI commits.
-     * Each ad range is acted on at most once (dedupe) to avoid seek storms.
-     */
-    private fun resolveAdSkipAction(snapshot: PlaybackSnapshot): AdSkipAction? {
-        if (snapshot.isCasting || !snapshot.isHls) return null
-        val playbackPositionMs = snapshot.positionMs
-        val now = System.currentTimeMillis()
-
-        val skipRange = hlsSessionManager.resolveAdSkipTarget(snapshot.episodeUrl, playbackPositionMs)
-        if (skipRange != null && skipRange.endMs > playbackPositionMs + AD_SKIP_MIN_FORWARD_MS) {
-            val rangeKey = "range:${skipRange.startMs}-${skipRange.endMs}"
-            if (
-                rangeKey == lastDetectedAdSegmentUrl &&
-                now - lastDetectedAdAtMs <= AD_DETECTION_DEDUP_WINDOW_MS
-            ) {
-                return null
-            }
-            return AdSkipAction(
-                seekToMs = skipRange.endMs,
-                dedupeKey = rangeKey,
-                recordOriginPositionMs = maxOf(playbackPositionMs, skipRange.startMs),
-                episodeUrl = snapshot.episodeUrl,
-                episodeTitle = snapshot.episodeTitle,
-                videoTitle = snapshot.videoTitle,
-                showToast = true
-            )
-        }
-
-        val candidate = hlsSessionManager.resolveAdDetectionCandidate(
-            originUrl = snapshot.episodeUrl,
-            playbackPositionMs = playbackPositionMs,
-            recordHit = false
-        ) ?: return null
-        if (
-            candidate.segmentUrl == lastDetectedAdSegmentUrl &&
-            now - lastDetectedAdAtMs <= AD_DETECTION_DEDUP_WINDOW_MS
-        ) {
-            return null
-        }
-        val endMs = candidate.segmentEndPositionMs
-            ?: (playbackPositionMs + ((candidate.rule.durationSeconds ?: 0.0) * 1000).toLong())
-        if (endMs <= playbackPositionMs + AD_SKIP_MIN_FORWARD_MS) return null
-        return AdSkipAction(
-            seekToMs = endMs,
-            dedupeKey = candidate.segmentUrl,
-            recordOriginPositionMs = playbackPositionMs,
-            episodeUrl = snapshot.episodeUrl,
-            episodeTitle = snapshot.episodeTitle,
-            videoTitle = snapshot.videoTitle,
-            showToast = true
-        )
-    }
-
-    private fun prepareAdSkipRecord(action: AdSkipAction): AdSkipRecord {
-        lastDetectedAdSegmentUrl = action.dedupeKey
-        lastDetectedAdAtMs = System.currentTimeMillis()
-        val candidate = hlsSessionManager.resolveAdDetectionCandidate(
-            originUrl = action.episodeUrl,
-            playbackPositionMs = action.recordOriginPositionMs,
-            recordHit = true
-        )
-        if (candidate != null) {
-            hlsSessionManager.recordDetectedSegment(
-                candidate = candidate,
-                videoTitle = action.videoTitle,
-                episodeTitle = action.episodeTitle
-            )
-        }
-        return AdSkipRecord(candidate)
-    }
-
-    /** Main-thread only: ExoPlayer seek + UI toast/progress. Recording already done off-main. */
-    private fun applyAdSkipOnMain(action: AdSkipAction, @Suppress("UNUSED_PARAMETER") record: AdSkipRecord) {
-        player.seekTo(action.seekToMs)
-        publishProgress(force = true)
-        if (action.showToast) {
-            showPlayerToast("已跳过广告")
-        }
-    }
-
     private fun showPlayerToast(message: String) {
         // In-player overlay only — avoid duplicate Snackbar toast.
         commit(PlayerContract.Mutation.PlayerToastChanged(message))
@@ -862,10 +773,8 @@ class PlayerViewModel @Inject constructor(
 
     private fun castToDevice(deviceId: String) {
         viewModelScope.launch {
-            val media = withContext(Dispatchers.IO) {
-                buildCurrentCastMedia()
-            } ?: run {
-                emitEffect(PlayerContract.UiEffect.ShowMessage("当前视频不能投屏"))
+            val media = buildCurrentCastMedia() ?: run {
+                emitEffect(PlayerContract.UiEffect.ShowMessage("片源准备失败或暂不支持投屏"))
                 return@launch
             }
             val result = withContext(Dispatchers.IO) {
@@ -939,11 +848,24 @@ class PlayerViewModel @Inject constructor(
         castProgressJob = null
     }
 
-    private fun buildCurrentCastMedia(): CastMedia? {
+    private suspend fun buildCurrentCastMedia(): CastMedia? {
         val state = _uiState.value
         val episode = state.currentEpisode ?: return null
         if (!episode.isHls) return null
-        val castUrl = runCatching { hlsSessionManager.prepareCastUrl(episode.url) }.getOrNull() ?: return null
+        val castUrl = withContext(Dispatchers.IO) {
+            val videoId = state.videoId ?: 0L
+            if (videoId != 0L) {
+                downloadManager.ensureForPlayback(
+                    videoId = videoId,
+                    videoName = state.video?.name.orEmpty().ifBlank { "视频" },
+                    episodeTitle = episode.title.ifBlank { "第${episode.index + 1}集" },
+                    episodeIndex = episode.index,
+                    sourceKey = state.selectedSourceKey.orEmpty(),
+                    sourceUrl = episode.url
+                )
+            }
+            hlsPlaybackGateway.prepare(episode.url, HlsProxyTarget.Lan).getOrNull()?.playbackUrl
+        } ?: return null
         return CastMedia(
             url = castUrl,
             title = listOfNotNull(
@@ -1072,6 +994,10 @@ class PlayerViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        // Player page finish: pause background download for current episode.
+        _uiState.value.currentEpisode?.url?.let { url ->
+            downloadManager.pauseBySourceUrl(url)
+        }
         stopProgressUpdates()
         stopCastProgressUpdates()
         castDiscoveryJob?.cancel()

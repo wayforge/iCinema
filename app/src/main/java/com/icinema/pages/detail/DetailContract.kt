@@ -39,6 +39,7 @@ object DetailContract {
         data object StopCasting : UiIntent
         data object ToggleFavorite : UiIntent
         data object ClearVideo : UiIntent
+        data class DownloadEpisode(val episodeIndex: Int) : UiIntent
     }
 
     sealed interface UiEffect {

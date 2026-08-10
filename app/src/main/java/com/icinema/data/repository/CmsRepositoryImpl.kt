@@ -362,7 +362,18 @@ class CmsRepositoryImpl(
 
     override suspend fun updateDownloadTask(id: Long, progress: Int, status: String): Result<Unit> {
         return try {
-            downloadTaskDao.update(id, progress.coerceIn(0, 100), status, System.currentTimeMillis())
+            val existing = downloadTaskDao.getById(id)
+            downloadTaskDao.updateProgress(
+                id = id,
+                progress = progress.coerceIn(0, 100),
+                status = status,
+                totalSegments = existing?.totalSegments ?: 0,
+                cachedSegments = existing?.cachedSegments ?: 0,
+                adSegmentsDetected = existing?.adSegmentsDetected ?: 0,
+                adSegmentsRemoved = existing?.adSegmentsRemoved ?: 0,
+                errorMessage = existing?.errorMessage,
+                updatedAt = System.currentTimeMillis()
+            )
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -401,8 +412,17 @@ class CmsRepositoryImpl(
             videoId = videoId,
             videoName = videoName,
             episodeTitle = episodeTitle,
+            episodeIndex = episodeIndex,
+            sourceKey = sourceKey,
+            sourceUrl = sourceUrl,
             progress = progress,
             status = status,
+            totalSegments = totalSegments,
+            cachedSegments = cachedSegments,
+            adSegmentsDetected = adSegmentsDetected,
+            adSegmentsRemoved = adSegmentsRemoved,
+            errorMessage = errorMessage,
+            createdAt = createdAt,
             updatedAt = updatedAt
         )
     }

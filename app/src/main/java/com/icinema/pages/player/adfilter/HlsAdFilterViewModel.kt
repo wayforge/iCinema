@@ -104,9 +104,9 @@ class HlsAdFilterViewModel @Inject constructor(
             segmentUrl = intent.segmentUrl
         ).onSuccess { result ->
             val message = when {
-                result.matches -> "校验通过：开启后会删片或跳过该广告"
-                !result.playlistMatches -> "校验未通过：播放清单不匹配"
-                else -> "校验未通过：片段地址不匹配"
+                result.matches -> "校验通过：开启后将从干净清单过滤该广告"
+                !result.playlistMatches -> "校验未通过：清单/规则范围不匹配"
+                else -> "校验未通过：片段 URL 不匹配（内容指纹需下载后判定）"
             }
             emitEffect(HlsAdFilterContract.UiEffect.ShowMessage(message))
         }.onFailure { error ->
@@ -132,18 +132,17 @@ class HlsAdFilterViewModel @Inject constructor(
             urlPattern = urlPattern,
             matchText = matchText.ifBlank { segmentUrl.substringAfterLast('/') },
             matchType = when {
-                matchScope == HlsAdMatchScope.GlobalFingerprint && contentSha256 != null -> "全局内容指纹"
                 contentSha256 != null -> "内容指纹"
-                urlPattern == null -> "精确片段"
-                else -> "同类片段"
+                urlPattern != null -> "URL 正则"
+                else -> "URL 精确"
             },
             createdAtText = DATE_FORMAT.format(Date(createdAtMs)),
             hitCount = hitCount,
             lastHitAtText = lastHitAtMs?.let { DATE_FORMAT.format(Date(it)) },
             enabled = enabled,
             scopeLabel = when {
-                matchScope == HlsAdMatchScope.GlobalFingerprint && contentSha256 != null -> "可跨视频"
-                else -> "仅本片"
+                contentSha256 != null -> "跨清单"
+                else -> "URL 辅助"
             },
             fingerprintShort = contentSha256?.take(8)
         )

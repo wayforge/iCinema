@@ -20,6 +20,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.icinema.cast.ui.CastMiniControllerHost
 import com.icinema.pages.category.CategoryActivity
 import com.icinema.pages.detail.DetailActivity
+import com.icinema.pages.download.DownloadActivity
 import com.icinema.pages.favorite.FavoriteActivity
 import com.icinema.pages.history.HistoryActivity
 import com.icinema.pages.player.PlayerActivity
@@ -127,6 +128,9 @@ class HomeActivity : ComponentActivity() {
                             },
                             onOpenFavorite = {
                                 FavoriteActivity.start(this@HomeActivity)
+                            },
+                            onOpenDownloads = {
+                                DownloadActivity.start(this@HomeActivity)
                             },
                             onOpenAdFilter = {
                                 HlsAdFilterActivity.start(this@HomeActivity)

@@ -77,6 +77,14 @@
             android:parentActivityName=".pages.home.HomeActivity" />
 
         <activity
+            android:name=".pages.download.DownloadActivity"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.ICinema"
+            android:screenOrientation="portrait"
+            android:parentActivityName=".pages.home.HomeActivity" />
+
+        <activity
             android:name=".pages.player.adfilter.HlsAdFilterActivity"
             android:exported="false"
             android:label="@string/app_name"

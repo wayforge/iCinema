@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material3.Card
@@ -41,6 +42,7 @@ internal fun RecommendationSection(
     sortMode: SortMode,
     onOpenHistory: () -> Unit,
     onOpenFavorite: () -> Unit,
+    onOpenDownloads: () -> Unit,
     onVideoClick: (Long) -> Unit,
     onSortChange: (SortMode) -> Unit
 ) {
@@ -88,7 +90,8 @@ internal fun RecommendationSection(
                 historyCount = historyCount,
                 recommendationCount = recommendationCount,
                 onOpenFavorite = onOpenFavorite,
-                onOpenHistory = onOpenHistory
+                onOpenHistory = onOpenHistory,
+                onOpenDownloads = onOpenDownloads
             )
 
             if (videos.isEmpty()) {
@@ -112,7 +115,8 @@ private fun RecommendationOverview(
     historyCount: Int,
     recommendationCount: Int,
     onOpenFavorite: () -> Unit,
-    onOpenHistory: () -> Unit
+    onOpenHistory: () -> Unit,
+    onOpenDownloads: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -134,6 +138,13 @@ private fun RecommendationOverview(
                 modifier = Modifier.weight(1f)
             )
         }
+        OverviewAction(
+            title = "下载管理",
+            subtitle = "任务进度 · 清空本地缓存",
+            icon = Icons.Outlined.Download,
+            onClick = onOpenDownloads,
+            modifier = Modifier.fillMaxWidth()
+        )
 
         Surface(
             shape = RoundedCornerShape(16.dp),

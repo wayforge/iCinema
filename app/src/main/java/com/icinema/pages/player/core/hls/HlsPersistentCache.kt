@@ -32,6 +32,11 @@ class HlsPersistentCache @Inject constructor(
         return file.exists() && file.length() > 0L
     }
 
+    /** Drop cached bytes (keeps optional meta if present for later fingerprint lookups). */
+    fun removeData(url: String) {
+        dataFile(url).delete()
+    }
+
     fun cachedText(url: String): String? {
         val file = dataFile(url)
         if (!file.exists() || file.length() <= 0L) return null
@@ -160,6 +165,8 @@ class HlsPersistentCache @Inject constructor(
     }
 
     private fun trimToSize() {
+        // Size is user-managed via download/cache management page.
+        if (maxBytes == Long.MAX_VALUE || maxBytes <= 0L) return
         val dataFiles = rootDir.listFiles { file -> file.name.endsWith(DATA_SUFFIX) }
             ?.sortedBy { it.lastModified() }
             ?: return
@@ -170,6 +177,20 @@ class HlsPersistentCache @Inject constructor(
             file.delete()
             File(rootDir, "${file.name.removeSuffix(DATA_SUFFIX)}$META_SUFFIX").delete()
         }
+    }
+
+    fun totalBytes(): Long {
+        if (!rootDir.exists()) return 0L
+        return rootDir.listFiles()
+            ?.filter { it.isFile }
+            ?.sumOf { it.length() }
+            ?: 0L
+    }
+
+    fun clearAll() {
+        if (!rootDir.exists()) return
+        rootDir.listFiles()?.forEach { it.deleteRecursively() }
+        ensureRoot()
     }
 
     private fun dataFile(url: String): File {

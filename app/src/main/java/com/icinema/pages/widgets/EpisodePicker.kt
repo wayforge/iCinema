@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilterChip
@@ -50,7 +51,8 @@ import androidx.compose.ui.unit.dp
 data class EpisodePickerItem(
     val index: Int,
     val title: String,
-    val canCast: Boolean = false
+    val canCast: Boolean = false,
+    val canDownload: Boolean = false
 )
 
 @Composable
@@ -63,6 +65,7 @@ fun EpisodePicker(
     modifier: Modifier = Modifier,
     onCopyEpisodeLink: ((index: Int, title: String) -> Unit)? = null,
     onCastEpisode: ((Int) -> Unit)? = null,
+    onDownloadEpisode: ((Int) -> Unit)? = null,
     showCastActions: Boolean = onCastEpisode != null,
     denseColumns: Int = 6,
     infoColumns: Int = 2
@@ -104,7 +107,8 @@ fun EpisodePicker(
                 showCastActions = showCastActions,
                 onSelectEpisode = onSelectEpisode,
                 onCopyEpisodeLink = onCopyEpisodeLink,
-                onCastEpisode = onCastEpisode
+                onCastEpisode = onCastEpisode,
+                onDownloadEpisode = onDownloadEpisode
             )
         } else {
             InfoEpisodeGrid(
@@ -114,7 +118,8 @@ fun EpisodePicker(
                 showCastActions = showCastActions,
                 onSelectEpisode = onSelectEpisode,
                 onCopyEpisodeLink = onCopyEpisodeLink,
-                onCastEpisode = onCastEpisode
+                onCastEpisode = onCastEpisode,
+                onDownloadEpisode = onDownloadEpisode
             )
         }
     }
@@ -171,11 +176,14 @@ private fun DenseEpisodeGrid(
     onSelectEpisode: (Int) -> Unit,
     onCopyEpisodeLink: ((index: Int, title: String) -> Unit)?,
     onCastEpisode: ((Int) -> Unit)?,
+    onDownloadEpisode: ((Int) -> Unit)?,
     modifier: Modifier = Modifier
 ) {
     val cols = columns.coerceAtLeast(1)
     var menuEpisodeIndex by remember { mutableStateOf<Int?>(null) }
-    val hasMenuActions = onCopyEpisodeLink != null || (showCastActions && onCastEpisode != null)
+    val hasMenuActions = onCopyEpisodeLink != null ||
+        (showCastActions && onCastEpisode != null) ||
+        onDownloadEpisode != null
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -198,6 +206,7 @@ private fun DenseEpisodeGrid(
                         },
                         canCopy = onCopyEpisodeLink != null,
                         canCast = showCastActions && episode.canCast && onCastEpisode != null,
+                        canDownload = episode.canDownload && onDownloadEpisode != null,
                         enableLongPressMenu = hasMenuActions,
                         onClick = { onSelectEpisode(episode.index) },
                         onPlay = {
@@ -211,6 +220,10 @@ private fun DenseEpisodeGrid(
                         onCast = {
                             menuEpisodeIndex = null
                             onCastEpisode?.invoke(episode.index)
+                        },
+                        onDownload = {
+                            menuEpisodeIndex = null
+                            onDownloadEpisode?.invoke(episode.index)
                         },
                         modifier = Modifier.weight(1f)
                     )
@@ -233,11 +246,13 @@ private fun DenseEpisodeCell(
     onMenuExpandChange: (Boolean) -> Unit,
     canCopy: Boolean,
     canCast: Boolean,
+    canDownload: Boolean,
     enableLongPressMenu: Boolean,
     onClick: () -> Unit,
     onPlay: () -> Unit,
     onCopy: () -> Unit,
     onCast: () -> Unit,
+    onDownload: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -296,9 +311,11 @@ private fun DenseEpisodeCell(
                 title = menuTitle,
                 canCopy = canCopy,
                 canCast = canCast,
+                canDownload = canDownload,
                 onPlay = onPlay,
                 onCopy = onCopy,
-                onCast = onCast
+                onCast = onCast,
+                onDownload = onDownload
             )
         }
     }
@@ -309,9 +326,11 @@ private fun DenseEpisodeActionPopup(
     title: String,
     canCopy: Boolean,
     canCast: Boolean,
+    canDownload: Boolean,
     onPlay: () -> Unit,
     onCopy: () -> Unit,
-    onCast: () -> Unit
+    onCast: () -> Unit,
+    onDownload: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     Column(
@@ -372,6 +391,16 @@ private fun DenseEpisodeActionPopup(
                     modifier = Modifier.weight(1f)
                 )
             }
+            if (canDownload) {
+                DenseActionButton(
+                    icon = Icons.Filled.Download,
+                    label = "下载",
+                    containerColor = scheme.secondary.copy(alpha = 0.16f),
+                    contentColor = scheme.secondary,
+                    onClick = onDownload,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }
@@ -426,6 +455,7 @@ private fun InfoEpisodeGrid(
     onSelectEpisode: (Int) -> Unit,
     onCopyEpisodeLink: ((index: Int, title: String) -> Unit)?,
     onCastEpisode: ((Int) -> Unit)?,
+    onDownloadEpisode: ((Int) -> Unit)?,
     modifier: Modifier = Modifier
 ) {
     val cols = columns.coerceAtLeast(1)
@@ -444,6 +474,7 @@ private fun InfoEpisodeGrid(
                         label = label,
                         isSelected = episode.index == selectedEpisode,
                         canCast = showCastActions && episode.canCast,
+                        canDownload = episode.canDownload && onDownloadEpisode != null,
                         onPlayClick = { onSelectEpisode(episode.index) },
                         onCopyLink = onCopyEpisodeLink?.let { handler ->
                             { handler(episode.index, label) }
@@ -452,6 +483,9 @@ private fun InfoEpisodeGrid(
                             { onCastEpisode?.invoke(episode.index) }
                         } else {
                             null
+                        },
+                        onDownloadClick = onDownloadEpisode?.let { handler ->
+                            { handler(episode.index) }
                         },
                         modifier = Modifier.weight(1f)
                     )
@@ -470,9 +504,11 @@ private fun InfoEpisodeCell(
     label: String,
     isSelected: Boolean,
     canCast: Boolean,
+    canDownload: Boolean,
     onPlayClick: () -> Unit,
     onCopyLink: (() -> Unit)?,
     onCastClick: (() -> Unit)?,
+    onDownloadClick: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -532,6 +568,15 @@ private fun InfoEpisodeCell(
                     enabled = canCast,
                     isSelected = isSelected,
                     icon = Icons.Filled.Cast
+                )
+            }
+            if (onDownloadClick != null) {
+                EpisodeIconAction(
+                    contentDescription = "下载 $label",
+                    onClick = onDownloadClick,
+                    enabled = canDownload,
+                    isSelected = isSelected,
+                    icon = Icons.Filled.Download
                 )
             }
         }

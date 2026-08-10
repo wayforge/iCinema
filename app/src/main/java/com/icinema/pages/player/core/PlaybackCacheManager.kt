@@ -11,12 +11,25 @@ class PlaybackCacheManager @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     val hlsCacheDir: File by lazy {
-        File(context.noBackupFilesDir, "hls-proxy")
+        File(context.noBackupFilesDir, "hls-proxy").also { it.mkdirs() }
     }
 
-    val maxCacheBytes: Long = MAX_CACHE_BYTES
+    /** No automatic size cap; user clears from download management. */
+    val maxCacheBytes: Long = Long.MAX_VALUE
 
-    companion object {
-        private const val MAX_CACHE_BYTES = 3_000L * 1024L * 1024L
+    fun cacheSizeBytes(): Long {
+        val root = hlsCacheDir
+        if (!root.exists()) return 0L
+        return root.walkTopDown()
+            .filter { it.isFile }
+            .sumOf { it.length() }
+    }
+
+    fun clearAll(): Boolean {
+        val root = hlsCacheDir
+        if (!root.exists()) return true
+        return root.deleteRecursively().also {
+            root.mkdirs()
+        }
     }
 }

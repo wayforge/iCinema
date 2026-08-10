@@ -2,22 +2,31 @@ package com.icinema.pages.player.core.hls
 
 import java.net.URI
 
+/**
+ * URL-side helpers for ad rules (secondary path).
+ * Primary cross-playlist path is content fingerprint in [HlsAdRuleStore].
+ */
 internal object HlsAdRuleMatcher {
+    /** Exact segment URL, ignoring query string. */
+    fun matchesExactUrl(ruleSegmentUrl: String, candidateSegmentUrl: String): Boolean {
+        if (sameUrl(ruleSegmentUrl, candidateSegmentUrl)) return true
+        return sameUrlIgnoringQuery(ruleSegmentUrl, candidateSegmentUrl)
+    }
+
+    /**
+     * Secondary URL match only:
+     * - exact / ignore-query URL
+     * - optional user-supplied full-URL regex (never auto filename match)
+     */
+    fun matchesUrl(rule: HlsAdRule, candidateSegmentUrl: String): Boolean {
+        if (matchesExactUrl(rule.segmentUrl, candidateSegmentUrl)) return true
+        val pattern = rule.urlPattern?.takeIf { it.isNotBlank() } ?: return false
+        return runCatching { Regex(pattern).matches(candidateSegmentUrl) }.getOrDefault(false)
+    }
+
     fun appliesToPlaylist(rule: HlsAdRule, candidatePlaylistUrl: String): Boolean {
         return sameUrl(rule.playlistUrl, candidatePlaylistUrl) ||
             sameUrlIgnoringQuery(rule.playlistUrl, candidatePlaylistUrl)
-    }
-
-    fun matches(rule: HlsAdRule, candidateSegmentUrl: String): Boolean {
-        if (sameUrl(rule.segmentUrl, candidateSegmentUrl)) return true
-        if (sameUrlIgnoringQuery(rule.segmentUrl, candidateSegmentUrl)) return true
-
-        val ruleFileName = fileName(rule.segmentUrl).ifBlank { rule.matchText }
-        val candidateFileName = fileName(candidateSegmentUrl)
-        if (ruleFileName.isNotBlank() && ruleFileName == candidateFileName) return true
-
-        val pattern = rule.urlPattern ?: return false
-        return runCatching { Regex(pattern).matches(candidateSegmentUrl) }.getOrDefault(false)
     }
 
     private fun sameUrl(first: String, second: String): Boolean {
@@ -46,12 +55,6 @@ internal object HlsAdRuleMatcher {
                 UrlParts(scheme, host, port, path)
             }
         }.getOrNull()
-    }
-
-    private fun fileName(url: String): String {
-        return runCatching {
-            URI(url.substringBefore('?')).path.orEmpty().substringAfterLast('/')
-        }.getOrDefault(url.substringBefore('?').substringAfterLast('/'))
     }
 
     private data class UrlParts(

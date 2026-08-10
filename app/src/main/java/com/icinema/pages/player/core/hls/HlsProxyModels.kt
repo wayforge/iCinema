@@ -26,13 +26,6 @@ data class HlsResolvedMediaSegment(
     val segment: HlsMediaSegment
 )
 
-/** Contiguous ad window on the media timeline (ms). */
-data class HlsAdSkipRange(
-    val startMs: Long,
-    val endMs: Long,
-    val segmentUrls: List<String>
-)
-
 enum class HlsAdMatchScope {
     /** Only match within the same media playlist URL. */
     Playlist,

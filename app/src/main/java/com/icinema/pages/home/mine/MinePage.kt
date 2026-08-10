@@ -17,6 +17,7 @@ internal fun MinePage(
     state: HomeContract.UiState,
     onOpenHistory: () -> Unit,
     onOpenFavorite: () -> Unit,
+    onOpenDownloads: () -> Unit,
     onVideoClick: (Long) -> Unit,
     onContinueWatchingClick: (Long, String, Int) -> Unit,
     onSortChange: (SortMode) -> Unit,
@@ -41,6 +42,7 @@ internal fun MinePage(
             sortMode = state.sortMode,
             onOpenHistory = onOpenHistory,
             onOpenFavorite = onOpenFavorite,
+            onOpenDownloads = onOpenDownloads,
             onVideoClick = onVideoClick,
             onSortChange = onSortChange
         )

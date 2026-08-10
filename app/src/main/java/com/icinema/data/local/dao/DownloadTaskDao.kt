@@ -5,18 +5,54 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import com.icinema.data.local.entity.DownloadTaskEntity
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface DownloadTaskDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insert(entity: DownloadTaskEntity)
+    suspend fun insert(entity: DownloadTaskEntity): Long
+
+    @Query("SELECT * FROM download_task ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<DownloadTaskEntity>>
 
     @Query("SELECT * FROM download_task ORDER BY updatedAt DESC")
     suspend fun getAll(): List<DownloadTaskEntity>
 
-    @Query("UPDATE download_task SET progress = :progress, status = :status, updatedAt = :updatedAt WHERE id = :id")
-    suspend fun update(id: Long, progress: Int, status: String, updatedAt: Long)
+    @Query("SELECT * FROM download_task WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): DownloadTaskEntity?
+
+    @Query("SELECT * FROM download_task WHERE sourceUrl = :sourceUrl LIMIT 1")
+    suspend fun getBySourceUrl(sourceUrl: String): DownloadTaskEntity?
+
+    @Query(
+        """
+        UPDATE download_task
+        SET progress = :progress,
+            status = :status,
+            totalSegments = :totalSegments,
+            cachedSegments = :cachedSegments,
+            adSegmentsDetected = :adSegmentsDetected,
+            adSegmentsRemoved = :adSegmentsRemoved,
+            errorMessage = :errorMessage,
+            updatedAt = :updatedAt
+        WHERE id = :id
+        """
+    )
+    suspend fun updateProgress(
+        id: Long,
+        progress: Int,
+        status: String,
+        totalSegments: Int,
+        cachedSegments: Int,
+        adSegmentsDetected: Int,
+        adSegmentsRemoved: Int,
+        errorMessage: String?,
+        updatedAt: Long
+    )
 
     @Query("DELETE FROM download_task WHERE id = :id")
     suspend fun delete(id: Long)
+
+    @Query("DELETE FROM download_task")
+    suspend fun deleteAll()
 }
