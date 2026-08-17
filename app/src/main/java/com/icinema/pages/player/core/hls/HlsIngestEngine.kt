@@ -322,14 +322,12 @@ class HlsIngestEngine @Inject constructor(
         val normalized = synchronized(snapshotLock) {
             keys.flatMap { key -> adUrlsByPlaylist[key].orEmpty() }.toSet()
         }
-        if (normalized.isEmpty()) return emptySet()
         val originUrls = linkedSetOf<String>()
         snapshot?.segments?.forEach { segment ->
-            if (normalizeUrl(segment.url) in normalized) {
+            if (normalizeUrl(segment.url) in normalized || adRuleStore.isUrlAd(segment.url)) {
                 originUrls.add(segment.url)
             }
         }
-        // Also expose normalized keys so ignore-query match still works.
         originUrls.addAll(normalized)
         return originUrls
     }
@@ -586,7 +584,10 @@ class HlsIngestEngine @Inject constructor(
             val content = mutableListOf<String>()
             val ads = mutableListOf<String>()
             urls.forEach { url ->
-                if (isMediaSegmentUrl(url) && normalizeUrl(url) in batchAds) {
+                if (isMediaSegmentUrl(url) && (
+                    normalizeUrl(url) in batchAds || adRuleStore.isUrlAd(url)
+                )) {
+                    markSegmentAsAd(playlistUrl, url)
                     ads.add(url)
                     adCount += 1
                 } else {
@@ -594,7 +595,6 @@ class HlsIngestEngine @Inject constructor(
                     if (isMediaSegmentUrl(url)) contentCount += 1
                 }
             }
-            // Content first (ready ASAP), ads still downloaded after for CDN chains.
             content + ads
         } else {
             urls
@@ -741,8 +741,8 @@ class HlsIngestEngine @Inject constructor(
             "classify AD rule=${matched.first().id.take(8)} " +
                 "fp=${fingerprint?.sha256?.take(8)} ${segmentUrl.shortUrl()}"
         )
+        adRuleStore.rememberStrippedAdUrls(listOf(segmentUrl))
         markSegmentAsAd(playlistUrl, segmentUrl)
-        // Ad TS not needed for clean playback; fingerprint already on the rule.
         cache.removeData(segmentUrl)
         refreshProgress()
     }

@@ -3,6 +3,8 @@ package com.icinema.pages.player.core.hls
 import android.util.Log
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Unified entry for local playback and cast: L1 ingest until first content TS ready,
@@ -62,6 +64,15 @@ class HlsPlaybackGateway @Inject constructor(
 
     fun resourcePlaybackUrl(originUrl: String): String {
         return deliveryProxy.resourceUrl(originUrl, HlsProxyTarget.Loopback)
+    }
+
+    suspend fun prepareSegmentPreview(
+        playlistUrl: String,
+        segmentUrl: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            deliveryProxy.prepareSegmentPreview(playlistUrl, segmentUrl)
+        }
     }
 
     fun prefetchNextEpisodeManifest(originUrl: String) {

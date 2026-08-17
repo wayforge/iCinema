@@ -72,8 +72,8 @@ class HlsAdFilterActivity : ComponentActivity() {
                     HlsAdFilterScreen(
                         viewModel = viewModel(),
                         onBack = { finish() },
-                        onOpenPreview = { segmentUrl, title ->
-                            HlsAdClipPreviewActivity.start(this, segmentUrl, title)
+                        onOpenPreview = { playlistUrl, segmentUrl, title ->
+                            HlsAdClipPreviewActivity.start(this, playlistUrl, segmentUrl, title)
                         }
                     )
                 }
@@ -87,7 +87,7 @@ class HlsAdFilterActivity : ComponentActivity() {
 private fun HlsAdFilterScreen(
     viewModel: HlsAdFilterViewModel,
     onBack: () -> Unit,
-    onOpenPreview: (String, String) -> Unit
+    onOpenPreview: (String, String, String) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -104,7 +104,9 @@ private fun HlsAdFilterScreen(
         viewModel.uiEffect.collect { effect ->
             when (effect) {
                 is HlsAdFilterContract.UiEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
-                is HlsAdFilterContract.UiEffect.OpenPreview -> onOpenPreview(effect.segmentUrl, effect.title)
+                is HlsAdFilterContract.UiEffect.OpenPreview -> {
+                    onOpenPreview(effect.playlistUrl, effect.segmentUrl, effect.title)
+                }
             }
         }
     }

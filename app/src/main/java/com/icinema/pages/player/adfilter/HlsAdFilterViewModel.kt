@@ -75,12 +75,24 @@ class HlsAdFilterViewModel @Inject constructor(
 
     private fun previewRule(ruleId: String) {
         val item = _uiState.value.rules.firstOrNull { it.id == ruleId } ?: return
-        emitEffect(HlsAdFilterContract.UiEffect.OpenPreview(item.segmentUrl, item.title))
+        emitEffect(
+            HlsAdFilterContract.UiEffect.OpenPreview(
+                playlistUrl = item.playlistUrl,
+                segmentUrl = item.segmentUrl,
+                title = item.title
+            )
+        )
     }
 
     private fun previewDetectedSegment(segmentId: String) {
         val item = _uiState.value.detectedSegments.firstOrNull { it.id == segmentId } ?: return
-        emitEffect(HlsAdFilterContract.UiEffect.OpenPreview(item.segmentUrl, item.title))
+        emitEffect(
+            HlsAdFilterContract.UiEffect.OpenPreview(
+                playlistUrl = item.playlistUrl,
+                segmentUrl = item.segmentUrl,
+                title = item.title
+            )
+        )
     }
 
     private fun saveRule(intent: HlsAdFilterContract.UiIntent.SaveRule) {
@@ -162,6 +174,7 @@ class HlsAdFilterViewModel @Inject constructor(
             id = id,
             title = title,
             subtitle = subtitle,
+            playlistUrl = playlistUrl,
             segmentUrl = segmentUrl,
             matchText = segmentUrl.substringBefore('?').substringAfterLast('/'),
             timeRangeText = formatTimeRange(segmentStartPositionMs, segmentEndPositionMs),

@@ -26,10 +26,13 @@ class HlsAdRuleStore @Inject constructor(
 
     private var rulesCache: List<HlsAdRule>? = null
     private var knownCache: List<HlsKnownAdUrl>? = null
+    private var strippedCache: List<String>? = null
     /** normalize(url) → enabled */
     private var knownUrlKeys: Set<String> = emptySet()
     /** normalize(rule.segmentUrl) for enabled rules */
     private var ruleExactUrlKeys: Set<String> = emptySet()
+    /** URLs already classified and stripped; survive rule-id churn */
+    private var strippedUrlKeys: Set<String> = emptySet()
     /** "sha256|length" → rule for enabled fingerprint rules */
     private var fingerprintIndex: Map<String, HlsAdRule> = emptyMap()
     private var enabledRulesCache: List<HlsAdRule> = emptyList()
@@ -56,9 +59,15 @@ class HlsAdRuleStore @Inject constructor(
         segmentUrls: List<String>,
         recordHits: Boolean = false
     ): Set<String> {
-        val (enabled, knownKeys, exactKeys, patterns) = synchronized(lock) {
+        val (enabled, knownKeys, exactKeys, strippedKeys, patterns) = synchronized(lock) {
             ensureCacheLocked()
-            MatchContext(enabledRulesCache, knownUrlKeys, ruleExactUrlKeys, patternRulesCache)
+            MatchContext(
+                enabledRulesCache,
+                knownUrlKeys,
+                ruleExactUrlKeys,
+                strippedUrlKeys,
+                patternRulesCache
+            )
         }
         @Suppress("UNUSED_PARAMETER")
         val unused = playlistUrl
@@ -68,7 +77,7 @@ class HlsAdRuleStore @Inject constructor(
         segmentUrls.forEach { segmentUrl ->
             val key = normalizeUrlKey(segmentUrl)
             var hitRuleId: String? = null
-            if (key in knownKeys || key in exactKeys) {
+            if (key in knownKeys || key in exactKeys || key in strippedKeys) {
                 hitRuleId = enabled.firstOrNull {
                     normalizeUrlKey(it.segmentUrl) == key
                 }?.id
@@ -95,11 +104,11 @@ class HlsAdRuleStore @Inject constructor(
      */
     fun isUrlAd(segmentUrl: String): Boolean {
         val key = normalizeUrlKey(segmentUrl)
-        val (knownKeys, exactKeys, patterns) = synchronized(lock) {
+        val (knownKeys, exactKeys, strippedKeys, patterns) = synchronized(lock) {
             ensureCacheLocked()
-            Triple(knownUrlKeys, ruleExactUrlKeys, patternRulesCache)
+            UrlMatchIndex(knownUrlKeys, ruleExactUrlKeys, strippedUrlKeys, patternRulesCache)
         }
-        if (key in knownKeys || key in exactKeys) return true
+        if (key in knownKeys || key in exactKeys || key in strippedKeys) return true
         if (patterns.isEmpty()) return false
         return patterns.any { HlsAdRuleMatcher.matchesUrl(it, segmentUrl) }
     }
@@ -120,6 +129,7 @@ class HlsAdRuleStore @Inject constructor(
                 enabled = enabledRulesCache,
                 knownKeys = knownUrlKeys,
                 exactKeys = ruleExactUrlKeys,
+                strippedKeys = strippedUrlKeys,
                 patterns = patternRulesCache,
                 fingerprints = fingerprintIndex
             )
@@ -134,7 +144,7 @@ class HlsAdRuleStore @Inject constructor(
         }
 
         val urlKey = normalizeUrlKey(segmentUrl)
-        if (urlKey in snapshot.knownKeys || urlKey in snapshot.exactKeys) {
+        if (urlKey in snapshot.knownKeys || urlKey in snapshot.exactKeys || urlKey in snapshot.strippedKeys) {
             snapshot.enabled.firstOrNull { normalizeUrlKey(it.segmentUrl) == urlKey }
                 ?.let { matched.add(it) }
         }
@@ -239,6 +249,13 @@ class HlsAdRuleStore @Inject constructor(
         synchronized(lock) {
             ensureCacheLocked()
             rememberKnownAdUrlLocked(segmentUrl, rule.id, contentFingerprint)
+        }
+    }
+
+    fun rememberStrippedAdUrls(urls: Collection<String>) {
+        synchronized(lock) {
+            ensureCacheLocked()
+            rememberStrippedAdUrlsLocked(urls)
         }
     }
 
@@ -359,6 +376,7 @@ class HlsAdRuleStore @Inject constructor(
                 .remove(KEY_RULES)
                 .remove(KEY_DETECTED_SEGMENTS)
                 .remove(KEY_KNOWN_AD_URLS)
+                .remove(KEY_STRIPPED_AD_URLS)
                 .apply()
             invalidateCacheLocked()
         }
@@ -474,6 +492,24 @@ class HlsAdRuleStore @Inject constructor(
                 .sortedByDescending { it.updatedAtMs }
                 .take(MAX_KNOWN_AD_URLS)
         )
+        rememberStrippedAdUrlsLocked(listOf(key))
+    }
+
+    private fun rememberStrippedAdUrlsLocked(urls: Collection<String>) {
+        if (urls.isEmpty()) return
+        val current = LinkedHashSet(strippedCache.orEmpty())
+        var changed = false
+        urls.forEach { url ->
+            val key = normalizeUrlKey(url)
+            if (key.isNotBlank() && current.add(key)) {
+                changed = true
+            }
+        }
+        if (!changed) return
+        while (current.size > MAX_STRIPPED_AD_URLS) {
+            current.remove(current.first())
+        }
+        encodeStrippedAdUrlsLocked(current.toList())
     }
 
     private fun recordHits(hitCounts: Map<String, Long>) {
@@ -494,25 +530,33 @@ class HlsAdRuleStore @Inject constructor(
     }
 
     private fun ensureCacheLocked() {
-        if (rulesCache != null && knownCache != null) return
+        if (rulesCache != null && knownCache != null && strippedCache != null) return
         val rules = decodeRulesFromDisk()
         val known = decodeKnownAdUrlsFromDisk()
+        val stripped = decodeStrippedAdUrlsFromDisk()
         rulesCache = rules
         knownCache = known
-        rebuildIndexesLocked(rules, known)
+        strippedCache = stripped
+        rebuildIndexesLocked(rules, known, stripped)
     }
 
     private fun invalidateCacheLocked() {
         rulesCache = null
         knownCache = null
+        strippedCache = null
         knownUrlKeys = emptySet()
         ruleExactUrlKeys = emptySet()
+        strippedUrlKeys = emptySet()
         fingerprintIndex = emptyMap()
         enabledRulesCache = emptyList()
         patternRulesCache = emptyList()
     }
 
-    private fun rebuildIndexesLocked(rules: List<HlsAdRule>, known: List<HlsKnownAdUrl>) {
+    private fun rebuildIndexesLocked(
+        rules: List<HlsAdRule>,
+        known: List<HlsKnownAdUrl>,
+        stripped: List<String>
+    ) {
         val enabled = rules.filter { it.enabled }
         enabledRulesCache = enabled
         patternRulesCache = enabled.filter { !it.urlPattern.isNullOrBlank() }
@@ -523,6 +567,9 @@ class HlsAdRuleStore @Inject constructor(
             .map { normalizeUrlKey(it.segmentUrl) }
             .filter { it.isNotBlank() }
             .toSet()
+        strippedUrlKeys = (
+            stripped + known.map { normalizeUrlKey(it.segmentUrl) }
+        ).filter { it.isNotBlank() }.toSet()
         fingerprintIndex = enabled
             .filter { it.hasContentFingerprint }
             .associateBy { "${it.contentSha256}|${it.contentLength}" }
@@ -531,13 +578,31 @@ class HlsAdRuleStore @Inject constructor(
     private fun encodeRulesLocked(rules: List<HlsAdRule>) {
         prefs.edit().putString(KEY_RULES, gson.toJson(rules)).apply()
         rulesCache = rules
-        rebuildIndexesLocked(rules, knownCache ?: decodeKnownAdUrlsFromDisk())
+        rebuildIndexesLocked(
+            rules,
+            knownCache ?: decodeKnownAdUrlsFromDisk(),
+            strippedCache ?: decodeStrippedAdUrlsFromDisk()
+        )
     }
 
     private fun encodeKnownAdUrlsLocked(urls: List<HlsKnownAdUrl>) {
         prefs.edit().putString(KEY_KNOWN_AD_URLS, gson.toJson(urls)).apply()
         knownCache = urls
-        rebuildIndexesLocked(rulesCache ?: decodeRulesFromDisk(), urls)
+        rebuildIndexesLocked(
+            rulesCache ?: decodeRulesFromDisk(),
+            urls,
+            strippedCache ?: decodeStrippedAdUrlsFromDisk()
+        )
+    }
+
+    private fun encodeStrippedAdUrlsLocked(urls: List<String>) {
+        prefs.edit().putString(KEY_STRIPPED_AD_URLS, gson.toJson(urls)).apply()
+        strippedCache = urls
+        rebuildIndexesLocked(
+            rulesCache ?: decodeRulesFromDisk(),
+            knownCache ?: decodeKnownAdUrlsFromDisk(),
+            urls
+        )
     }
 
     private fun buildMatchText(segmentUrl: String): String {
@@ -601,10 +666,29 @@ class HlsAdRuleStore @Inject constructor(
         }.getOrDefault(emptyList())
     }
 
+    private fun decodeStrippedAdUrlsFromDisk(): List<String> {
+        val json = prefs.getString(KEY_STRIPPED_AD_URLS, null).orEmpty()
+        if (json.isBlank()) return emptyList()
+        return runCatching {
+            gson.fromJson(json, Array<String>::class.java)
+                ?.map { normalizeUrlKey(it) }
+                ?.filter { it.isNotBlank() }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+    }
+
     private data class MatchContext(
         val enabled: List<HlsAdRule>,
         val knownKeys: Set<String>,
         val exactKeys: Set<String>,
+        val strippedKeys: Set<String>,
+        val patterns: List<HlsAdRule>
+    )
+
+    private data class UrlMatchIndex(
+        val knownKeys: Set<String>,
+        val exactKeys: Set<String>,
+        val strippedKeys: Set<String>,
         val patterns: List<HlsAdRule>
     )
 
@@ -613,6 +697,7 @@ class HlsAdRuleStore @Inject constructor(
         val knownKeys: Set<String>,
         val exactKeys: Set<String>,
         val patterns: List<HlsAdRule>,
+        val strippedKeys: Set<String>,
         val fingerprints: Map<String, HlsAdRule>
     )
 
@@ -621,7 +706,9 @@ class HlsAdRuleStore @Inject constructor(
         private const val KEY_RULES = "rules"
         private const val KEY_DETECTED_SEGMENTS = "detected_segments"
         private const val KEY_KNOWN_AD_URLS = "known_ad_urls"
+        private const val KEY_STRIPPED_AD_URLS = "stripped_ad_urls"
         private const val MAX_DETECTED_SEGMENTS = 100
         private const val MAX_KNOWN_AD_URLS = 500
+        private const val MAX_STRIPPED_AD_URLS = 2000
     }
 }

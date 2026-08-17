@@ -121,6 +121,41 @@ class HlsManifestRewriterTest {
     }
 
     @Test
+    fun `drops all known ad urls after download classification`() {
+        val playlist = """
+            #EXTM3U
+            #EXTINF:6.0,
+            content-1.ts
+            #EXTINF:6.0,
+            ad-1.ts
+            #EXTINF:6.0,
+            ad-2.ts
+            #EXTINF:6.0,
+            ad-3.ts
+            #EXTINF:6.0,
+            ad-4.ts
+            #EXTINF:6.0,
+            ad-5.ts
+            #EXTINF:6.0,
+            content-2.ts
+        """.trimIndent()
+        val ads = (1..5).map { "https://origin.example.com/vod/ad-$it.ts" }.toSet()
+
+        val result = rewriter.rewrite(
+            playlistUrl = "https://origin.example.com/vod/index.m3u8",
+            playlist = playlist,
+            knownAdResourceUrls = ads
+        ) { url, type -> "$type:$url" }
+
+        assertTrue(result.playlist.contains("Resource:https://origin.example.com/vod/content-1.ts"))
+        assertTrue(result.playlist.contains("Resource:https://origin.example.com/vod/content-2.ts"))
+        repeat(5) { index ->
+            assertTrue(!result.playlist.contains("ad-${index + 1}.ts"))
+        }
+        assertTrue(result.playlist.contains("#EXT-X-DISCONTINUITY"))
+    }
+
+    @Test
     fun `does not drop master playlist variants`() {
         val playlist = """
             #EXTM3U

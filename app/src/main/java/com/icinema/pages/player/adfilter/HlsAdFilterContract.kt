@@ -29,6 +29,7 @@ object HlsAdFilterContract {
         val id: String,
         val title: String,
         val subtitle: String,
+        val playlistUrl: String,
         val segmentUrl: String,
         val matchText: String,
         val timeRangeText: String,
@@ -59,6 +60,10 @@ object HlsAdFilterContract {
 
     sealed interface UiEffect {
         data class ShowMessage(val message: String) : UiEffect
-        data class OpenPreview(val segmentUrl: String, val title: String) : UiEffect
+        data class OpenPreview(
+            val playlistUrl: String,
+            val segmentUrl: String,
+            val title: String
+        ) : UiEffect
     }
 }

@@ -81,6 +81,27 @@ class HlsDeliveryProxy @Inject constructor(
         )
     }
 
+    /** Cache and classify a standalone TS before the ad-rule preview plays it. */
+    fun prepareSegmentPreview(
+        playlistUrl: String,
+        segmentUrl: String,
+        target: HlsProxyTarget = HlsProxyTarget.Loopback
+    ): String {
+        val fingerprint = ensureSegmentFingerprint(segmentUrl)
+        val matched = adRuleStore.matchingAdRules(
+            playlistUrl = playlistUrl,
+            segmentUrl = segmentUrl,
+            contentFingerprint = fingerprint,
+            recordHits = true
+        )
+        Log.i(
+            TAG,
+            "preview classify rules=${matched.size} fp=${fingerprint?.sha256?.take(8)} " +
+                "url=${segmentUrl.takeLast(96)}"
+        )
+        return resourceUrl(segmentUrl, target)
+    }
+
     fun markCurrentSegmentAsAd(
         originUrl: String,
         playbackPositionMs: Long,
@@ -290,6 +311,18 @@ class HlsDeliveryProxy @Inject constructor(
         val parentPlaylist = request.query["p"]?.takeIf { isMediaResourceUrl(originUrl) }
         parentPlaylist?.let { playlistUrl ->
             recordRecentResource(originUrl, playlistUrl)
+        }
+        if (isMediaResourceUrl(originUrl) && adRuleStore.isUrlAd(originUrl)) {
+            cache.removeData(originUrl)
+            Log.i(TAG, "serveResource BLOCK ad ${originUrl.takeLast(64)}")
+            writeTextResponse(
+                output = socket.getOutputStream(),
+                statusCode = 404,
+                contentType = "text/plain",
+                body = "Ad segment blocked",
+                headersOnly = request.method == "HEAD"
+            )
+            return
         }
         val range = request.headers["range"]?.let(::parseRangeHeader)
         val cached = cache.cachedResource(originUrl)

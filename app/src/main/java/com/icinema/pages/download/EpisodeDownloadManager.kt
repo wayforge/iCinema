@@ -348,8 +348,9 @@ class EpisodeDownloadManager @Inject constructor(
             } else {
                 emptySet()
             }
+            val strippedAds = linkedSetOf<String>().apply { addAll(urlAds) }
 
-            // Single pass resume: skip disk hits; do not re-fetch known ads already stripped.
+            // Full playlist fetch (ads included for CDN chains). Playback strips ads separately.
             for (item in plan.resources) {
                 val mode = stopMode.get()
                 if (mode != STOP_NONE) {
@@ -381,16 +382,9 @@ class EpisodeDownloadManager @Inject constructor(
                 val knownAd = item.isMedia && key in urlAds
 
                 when {
-                    // Already stripped ad (or URL-known ad with no bytes) — count, never re-download.
-                    knownAd && !onDisk -> {
-                        adDetected += 1
-                        adRemoved += 1
-                        processed += 1
-                        skippedCached += 1
-                    }
-                    // Known ad still on disk — drop local file, no network.
                     knownAd && onDisk -> {
                         cache.removeData(item.url)
+                        strippedAds.add(item.url)
                         adDetected += 1
                         adRemoved += 1
                         processed += 1
@@ -409,6 +403,7 @@ class EpisodeDownloadManager @Inject constructor(
                                 preMarkedAd = false
                             )
                             if (classified.isAd) {
+                                strippedAds.add(item.url)
                                 adDetected += 1
                                 if (classified.removed) adRemoved += 1
                             } else {
@@ -434,6 +429,7 @@ class EpisodeDownloadManager @Inject constructor(
                                 preMarkedAd = false
                             )
                             if (classified.isAd) {
+                                strippedAds.add(item.url)
                                 adDetected += 1
                                 if (classified.removed) adRemoved += 1
                             } else if (cache.isCached(item.url)) {
@@ -444,6 +440,9 @@ class EpisodeDownloadManager @Inject constructor(
                 }
 
                 if (processed == total || processed % PROGRESS_EVERY == 0) {
+                    if (strippedAds.isNotEmpty()) {
+                        adRuleStore.rememberStrippedAdUrls(strippedAds)
+                    }
                     patch(
                         id = id,
                         progress = progressOf(processed, total),
@@ -467,6 +466,9 @@ class EpisodeDownloadManager @Inject constructor(
                 }
             }
 
+            if (strippedAds.isNotEmpty()) {
+                adRuleStore.rememberStrippedAdUrls(strippedAds)
+            }
             patch(
                 id = id,
                 progress = 100,
