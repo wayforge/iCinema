@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cold-start window layer: solid app background keeps status-bar area seamless;
+     centered monochrome iCinema film-reel mark acts as the pre-31 splash. API 31+ starting
+     window is drawn by the system SplashScreen (see values-v31/themes.xml). -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/app_window_background" />
+    <item
+        android:drawable="@drawable/icinema_splash_logo"
+        android:gravity="center" />
+</layer-list>

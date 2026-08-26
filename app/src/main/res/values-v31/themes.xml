@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- API 31+: system draws the starting window; align its background with the app
+         so the splash blends into edge-to-edge content without a visible seam. -->
+    <style name="Theme.ICinema" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">@drawable/window_background</item>
+        <item name="android:windowSplashScreenBackground">@color/app_window_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/icinema_splash_logo</item>
+    </style>
+</resources>

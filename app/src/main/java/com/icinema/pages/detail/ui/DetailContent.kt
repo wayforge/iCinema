@@ -184,7 +184,9 @@ private fun DetailSuccessContent(
     val selectedEpisode = currentEpisodes.getOrNull(state.selectedEpisode)
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .navigationBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
         contentPadding = PaddingValues(bottom = 112.dp)
     ) {

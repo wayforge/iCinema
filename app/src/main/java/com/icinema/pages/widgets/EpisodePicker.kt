@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -198,7 +200,7 @@ private fun DenseEpisodeGrid(
                     val titleLabel = episode.title.ifBlank { "第${episode.index + 1}集" }
                     DenseEpisodeCell(
                         label = denseEpisodeLabel(episode.title, episode.index),
-                        menuTitle = titleLabel,
+                        menuTitle = episodeMenuTitle(episode.title, episode.index),
                         isSelected = episode.index == selectedEpisode,
                         menuExpanded = menuEpisodeIndex == episode.index,
                         onMenuExpandChange = { expanded ->
@@ -333,116 +335,145 @@ private fun DenseEpisodeActionPopup(
     onDownload: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    Column(
-        modifier = Modifier
-            .widthIn(min = 200.dp, max = 280.dp)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            color = scheme.primaryContainer.copy(alpha = 0.55f),
-            contentColor = scheme.onPrimaryContainer
-        ) {
-            Text(
-                text = title,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            DenseActionButton(
+    val actions = buildList {
+        add(
+            DenseEpisodeAction(
                 icon = Icons.Filled.PlayArrow,
                 label = "播放",
                 containerColor = scheme.primary.copy(alpha = 0.18f),
                 contentColor = scheme.primary,
-                onClick = onPlay,
-                modifier = Modifier.weight(1f)
+                onClick = onPlay
             )
-            if (canCopy) {
-                DenseActionButton(
+        )
+        if (canCopy) {
+            add(
+                DenseEpisodeAction(
                     icon = Icons.Filled.ContentCopy,
-                    label = "复制",
+                    label = "复制链接",
                     containerColor = scheme.secondaryContainer.copy(alpha = 0.72f),
                     contentColor = scheme.onSecondaryContainer,
-                    onClick = onCopy,
-                    modifier = Modifier.weight(1f)
+                    onClick = onCopy
                 )
-            }
-            if (canCast) {
-                DenseActionButton(
+            )
+        }
+        if (canCast) {
+            add(
+                DenseEpisodeAction(
                     icon = Icons.Filled.Cast,
                     label = "投屏",
                     containerColor = scheme.tertiaryContainer.copy(alpha = 0.72f),
                     contentColor = scheme.onTertiaryContainer,
-                    onClick = onCast,
-                    modifier = Modifier.weight(1f)
+                    onClick = onCast
                 )
-            }
-            if (canDownload) {
-                DenseActionButton(
+            )
+        }
+        if (canDownload) {
+            add(
+                DenseEpisodeAction(
                     icon = Icons.Filled.Download,
                     label = "下载",
                     containerColor = scheme.secondary.copy(alpha = 0.16f),
                     contentColor = scheme.secondary,
-                    onClick = onDownload,
-                    modifier = Modifier.weight(1f)
+                    onClick = onDownload
                 )
+            )
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .widthIn(min = 216.dp, max = 280.dp)
+            .padding(vertical = 4.dp)
+    ) {
+        Text(
+            text = title,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        HorizontalDivider()
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            actions.chunked(2).forEach { rowActions ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    rowActions.forEach { action ->
+                        DenseActionButton(
+                            action = action,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    repeat(2 - rowActions.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
             }
         }
     }
 }
 
+private data class DenseEpisodeAction(
+    val icon: ImageVector,
+    val label: String,
+    val containerColor: Color,
+    val contentColor: Color,
+    val onClick: () -> Unit
+)
+
 @Composable
 private fun DenseActionButton(
-    icon: ImageVector,
-    label: String,
-    containerColor: Color,
-    contentColor: Color,
-    onClick: () -> Unit,
+    action: DenseEpisodeAction,
     modifier: Modifier = Modifier
 ) {
     Surface(
         modifier = modifier
-            .clickable(onClickLabel = label, onClick = onClick),
-        shape = RoundedCornerShape(10.dp),
-        color = containerColor,
-        contentColor = contentColor
+            .heightIn(min = 44.dp)
+            .clickable(onClickLabel = action.label, onClick = action.onClick),
+        shape = RoundedCornerShape(9.dp),
+        color = action.containerColor,
+        contentColor = action.contentColor
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 9.dp),
+                .padding(horizontal = 6.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = icon,
+                imageVector = action.icon,
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
-                tint = contentColor
+                tint = action.contentColor
             )
             Spacer(modifier = Modifier.size(4.dp))
             Text(
-                text = label,
+                text = action.label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = contentColor,
+                color = action.contentColor,
                 maxLines = 1
             )
         }
+    }
+}
+
+private fun episodeMenuTitle(title: String, zeroBasedIndex: Int): String {
+    val episodeNumber = "第${zeroBasedIndex + 1}集"
+    val trimmed = title.trim()
+    return if (trimmed.isBlank() || isShortEpisodeTitle(trimmed)) {
+        episodeNumber
+    } else {
+        "$episodeNumber · $trimmed"
     }
 }
 

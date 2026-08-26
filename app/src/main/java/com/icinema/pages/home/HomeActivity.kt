@@ -7,7 +7,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +24,7 @@ import com.icinema.pages.favorite.FavoriteActivity
 import com.icinema.pages.history.HistoryActivity
 import com.icinema.pages.player.PlayerActivity
 import com.icinema.pages.player.adfilter.HlsAdFilterActivity
+import com.icinema.ui.theme.enableICinemaEdgeToEdge
 import com.icinema.ui.theme.iCinemaTheme
 import dagger.hilt.android.AndroidEntryPoint
 
@@ -40,7 +40,7 @@ class HomeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableICinemaEdgeToEdge()
         setContent {
             iCinemaTheme {
                 Surface(

@@ -1,9 +1,13 @@
 package com.icinema.ui.theme
 
 import android.app.Activity
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.view.View
 import android.view.WindowInsetsController
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -14,6 +18,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+
+/** Apply the app-wide edge-to-edge policy before the first Compose frame. */
+fun ComponentActivity.enableICinemaEdgeToEdge() {
+    enableEdgeToEdge(
+        navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+    )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        window.isNavigationBarContrastEnforced = false
+    }
+}
 
 // 亮黑色主题配色 - 柔和蓝色强调色
 private val LightBlackPrimary = Color(0xFF64B5F6)
@@ -196,6 +210,11 @@ fun iCinemaTheme(
         SideEffect {
             val window = (view.context as Activity).window
             WindowCompat.setDecorFitsSystemWindows(window, false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // Keep the transparent system navigation area visually continuous with
+                // the Compose NavigationBar instead of applying the platform scrim.
+                window.isNavigationBarContrastEnforced = false
+            }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 window.insetsController?.setSystemBarsAppearance(
