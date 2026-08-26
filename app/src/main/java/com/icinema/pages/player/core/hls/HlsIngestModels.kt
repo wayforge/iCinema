@@ -29,3 +29,18 @@ data class HlsPrepareResult(
     val target: HlsProxyTarget,
     val progress: HlsIngestProgress
 )
+
+/**
+ * Emitted when L1 classification identifies a downloaded media segment as an ad
+ * after the playback manifest may already have been served to the player.
+ */
+data class HlsAdDetectedEvent(
+    val rootUrl: String,
+    val playlistUrl: String,
+    val segmentUrl: String,
+    val detectedAtMs: Long
+) {
+    /** Query-stripped identity used for dedup and skip evaluation. */
+    val normalizedSegmentUrl: String
+        get() = segmentUrl.trim().substringBefore('?')
+}

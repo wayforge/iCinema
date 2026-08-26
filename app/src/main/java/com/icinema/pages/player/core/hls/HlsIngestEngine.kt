@@ -11,8 +11,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -48,6 +51,10 @@ class HlsIngestEngine @Inject constructor(
 
     private val _progress = MutableStateFlow(HlsIngestProgress())
     val progress: StateFlow<HlsIngestProgress> = _progress.asStateFlow()
+
+    /** Mid-playback ad detections the player may need to skip via clean reload. */
+    private val _adDetectedEvents = MutableSharedFlow<HlsAdDetectedEvent>(extraBufferCapacity = 64)
+    val adDetectedEvents: SharedFlow<HlsAdDetectedEvent> = _adDetectedEvents.asSharedFlow()
 
     fun prefetchManifest(manifestUrl: String, includeInitialResources: Boolean) {
         val shouldStart = synchronized(manifestPolicyLock) {
@@ -420,6 +427,28 @@ class HlsIngestEngine @Inject constructor(
         refreshProgress()
     }
 
+    /**
+     * Clean-timeline position (ms) to seek to after removing the ad run starting at
+     * [adSegmentUrl]. Computed against ALL currently known ads, so it matches exactly
+     * what the next rewritten manifest will contain.
+     *
+     * @return null when the playlist snapshot or ad URL cannot be resolved.
+     */
+    fun cleanSeekTargetAfterAd(playlistUrl: String, adSegmentUrl: String): Long? {
+        val snapshot = findSnapshot(playlistUrl) ?: return null
+        val segments = snapshot.segments
+        if (segments.isEmpty()) return null
+        val mediaKey = snapshot.playlistUrl
+        val adKey = normalizeUrl(adSegmentUrl)
+        val index = segments.indexOfFirst { normalizeUrl(it.url) == adKey }
+        if (index < 0) return null
+        return HlsAdTimelineMath.cleanSeekTargetMs(
+            durationsSeconds = segments.map { it.durationSeconds },
+            isAdFlags = segments.map { isSegmentAd(mediaKey, it.url) },
+            adIndex = index
+        )
+    }
+
     fun classifyCachedSegment(playlistUrl: String?, segmentUrl: String) {
         val mediaPlaylist = playlistUrl
             ?: synchronized(episodeLock) { activeEpisodeRootUrl }
@@ -744,6 +773,14 @@ class HlsIngestEngine @Inject constructor(
         adRuleStore.rememberStrippedAdUrls(listOf(segmentUrl))
         markSegmentAsAd(playlistUrl, segmentUrl)
         cache.removeData(segmentUrl)
+        _adDetectedEvents.tryEmit(
+            HlsAdDetectedEvent(
+                rootUrl = activeRoot() ?: playlistUrl,
+                playlistUrl = playlistUrl,
+                segmentUrl = segmentUrl,
+                detectedAtMs = System.currentTimeMillis()
+            )
+        )
         refreshProgress()
     }
 

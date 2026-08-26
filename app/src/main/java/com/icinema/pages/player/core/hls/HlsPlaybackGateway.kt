@@ -4,6 +4,7 @@ import android.util.Log
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.withContext
 
 /**
@@ -87,6 +88,18 @@ class HlsPlaybackGateway @Inject constructor(
 
     fun contentBufferedUntilMs(originUrl: String, playbackPositionMs: Long): Long {
         return ingestEngine.contentBufferedUntilMs(originUrl, playbackPositionMs)
+    }
+
+    /** Mid-playback ad detections that may require a clean-playlist reload to skip. */
+    val hlsAdDetectedEvents: SharedFlow<HlsAdDetectedEvent>
+        get() = ingestEngine.adDetectedEvents
+
+    /**
+     * Clean-timeline ms to land on after skipping the ad run starting at [adSegmentUrl];
+     * null when the segment or snapshot cannot be resolved.
+     */
+    fun cleanSeekTargetAfterAd(originUrl: String, adSegmentUrl: String): Long? {
+        return ingestEngine.cleanSeekTargetAfterAd(originUrl, adSegmentUrl)
     }
 
     fun markCurrentSegmentAsAd(
