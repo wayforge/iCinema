@@ -49,6 +49,11 @@ class HlsIngestEngine @Inject constructor(
     private var activeEpisodeRootUrl: String? = null
     private val episodeGeneration = AtomicLong(0L)
 
+    private val freezeLock = Any()
+    private var frozenRootUrl: String? = null
+    private var frozenAdOriginUrls: Set<String>? = null
+    private var frozenAdKeys: Set<String> = emptySet()
+
     private val _progress = MutableStateFlow(HlsIngestProgress())
     val progress: StateFlow<HlsIngestProgress> = _progress.asStateFlow()
 
@@ -114,6 +119,7 @@ class HlsIngestEngine @Inject constructor(
         clearPendingQueue()
         clearInFlight()
         clearAdMarks()
+        clearFrozenAdIndex()
         publishProgress(phase = HlsIngestPhase.Ingesting, ready = false)
         Log.i(TAG, "session start gen=$generation root=${rootUrl.shortUrl()}")
         scope.launch {
@@ -191,6 +197,7 @@ class HlsIngestEngine @Inject constructor(
         clearPendingQueue()
         clearInFlight()
         clearAdMarks()
+        clearFrozenAdIndex()
         publishProgress(phase = HlsIngestPhase.Idle, ready = false)
         Log.i(TAG, "session cancel prev=${prev?.shortUrl()}")
     }
@@ -208,6 +215,7 @@ class HlsIngestEngine @Inject constructor(
                 clearPendingQueue()
                 clearInFlight()
                 clearAdMarks()
+                clearFrozenAdIndex()
             } else {
                 generation = episodeGeneration.get()
             }
@@ -317,6 +325,44 @@ class HlsIngestEngine @Inject constructor(
         return false
     }
 
+    /**
+     * Snapshot ads known at prepare time. Later detections update the index only;
+     * VOD rewrite keeps this frozen set so the player timeline does not shrink.
+     */
+    fun freezeAdIndex(rootUrl: String) {
+        synchronized(freezeLock) {
+            if (frozenAdOriginUrls != null && frozenRootUrl == rootUrl) {
+                Log.i(TAG, "freeze reuse ads=${frozenAdOriginUrls?.size} root=${rootUrl.shortUrl()}")
+                return
+            }
+            val urls = knownAdResourceUrls(rootUrl)
+            frozenRootUrl = rootUrl
+            frozenAdOriginUrls = urls
+            frozenAdKeys = urls.map(::normalizeUrl).toSet()
+            Log.i(TAG, "freeze ads=${urls.size} root=${rootUrl.shortUrl()}")
+        }
+    }
+
+    /** Ads stripped into the frozen VOD playlist; live index if not yet frozen. */
+    fun adUrlsForRewrite(playlistUrl: String): Set<String> {
+        synchronized(freezeLock) {
+            frozenAdOriginUrls?.let { return it }
+        }
+        return knownAdResourceUrls(playlistUrl)
+    }
+
+    fun snapOutOfAd(playlistUrl: String, positionMs: Long): Long {
+        val snapshot = findSnapshot(playlistUrl) ?: return positionMs
+        val visible = playerVisibleSegments(snapshot)
+        if (visible.isEmpty()) return positionMs
+        val mediaKey = snapshot.playlistUrl
+        return HlsAdTimelineMath.snapOutOfAdMs(
+            positionMs = positionMs,
+            durationsSeconds = visible.map { it.durationSeconds },
+            isAdFlags = visible.map { isSegmentAd(mediaKey, it.url) }
+        )
+    }
+
     /** Ad origin URLs for L2 clean rewrite (no rule engine on serve path). */
     fun knownAdResourceUrls(playlistUrl: String): Set<String> {
         val snapshot = findSnapshot(playlistUrl)
@@ -371,13 +417,12 @@ class HlsIngestEngine @Inject constructor(
     }
 
     fun resolveSegment(playlistUrl: String, playbackPositionMs: Long): HlsResolvedMediaSegment? {
-        // Clean timeline: skip ad segments when mapping player position.
         val snapshot = findSnapshot(playlistUrl) ?: return null
-        val contentSegments = snapshot.segments.filterNot { isSegmentAd(snapshot.playlistUrl, it.url) }
-        if (contentSegments.isEmpty()) return null
+        val visible = playerVisibleSegments(snapshot)
+        if (visible.isEmpty()) return null
         var elapsed = 0.0
         val positionSeconds = playbackPositionMs.coerceAtLeast(0L) / 1000.0
-        contentSegments.forEach { segment ->
+        visible.forEach { segment ->
             val duration = segment.durationSeconds ?: 0.0
             val start = elapsed
             val end = start + duration
@@ -386,7 +431,7 @@ class HlsIngestEngine @Inject constructor(
             }
             elapsed = end
         }
-        val last = contentSegments.last()
+        val last = visible.last()
         return HlsResolvedMediaSegment(snapshot.playlistUrl, last)
     }
 
@@ -427,26 +472,19 @@ class HlsIngestEngine @Inject constructor(
         refreshProgress()
     }
 
-    /**
-     * Clean-timeline position (ms) to seek to after removing the ad run starting at
-     * [adSegmentUrl]. Computed against ALL currently known ads, so it matches exactly
-     * what the next rewritten manifest will contain.
-     *
-     * @return null when the playlist snapshot or ad URL cannot be resolved.
-     */
-    fun cleanSeekTargetAfterAd(playlistUrl: String, adSegmentUrl: String): Long? {
-        val snapshot = findSnapshot(playlistUrl) ?: return null
-        val segments = snapshot.segments
-        if (segments.isEmpty()) return null
-        val mediaKey = snapshot.playlistUrl
-        val adKey = normalizeUrl(adSegmentUrl)
-        val index = segments.indexOfFirst { normalizeUrl(it.url) == adKey }
-        if (index < 0) return null
-        return HlsAdTimelineMath.cleanSeekTargetMs(
-            durationsSeconds = segments.map { it.durationSeconds },
-            isAdFlags = segments.map { isSegmentAd(mediaKey, it.url) },
-            adIndex = index
-        )
+    private fun playerVisibleSegments(snapshot: HlsPlaylistSnapshot): List<HlsMediaSegment> {
+        val frozen = synchronized(freezeLock) { frozenAdOriginUrls }
+        if (frozen == null) return snapshot.segments
+        val keys = synchronized(freezeLock) { frozenAdKeys }
+        return snapshot.segments.filter { normalizeUrl(it.url) !in keys }
+    }
+
+    private fun clearFrozenAdIndex() {
+        synchronized(freezeLock) {
+            frozenRootUrl = null
+            frozenAdOriginUrls = null
+            frozenAdKeys = emptySet()
+        }
     }
 
     fun classifyCachedSegment(playlistUrl: String?, segmentUrl: String) {

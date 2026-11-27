@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -39,11 +41,24 @@ class DetailViewModel @Inject constructor(
     val uiEffect: Flow<DetailContract.UiEffect> = _uiEffect.receiveAsFlow()
 
     private var castDiscoveryJob: Job? = null
+    private var castSkipJob: Job? = null
+    private var lastAdSnapTargetMs: Long? = null
 
     init {
         viewModelScope.launch {
             castController.state.collect { castState ->
                 commit(DetailContract.Mutation.CastStateChanged(castState))
+                if (castState.isCasting) {
+                    startCastSkipLoop()
+                } else {
+                    castSkipJob?.cancel()
+                    lastAdSnapTargetMs = null
+                }
+            }
+        }
+        viewModelScope.launch {
+            hlsPlaybackGateway.hlsAdDetectedEvents.collect {
+                snapCastOutOfAd()
             }
         }
     }
@@ -432,8 +447,48 @@ class DetailViewModel @Inject constructor(
             .ifBlank { "iCinema" }
     }
 
+    private fun startCastSkipLoop() {
+        if (castSkipJob?.isActive == true) return
+        castSkipJob = viewModelScope.launch {
+            while (isActive && _uiState.value.castState.isCasting) {
+                snapCastOutOfAd()
+                delay(1_000L)
+            }
+        }
+    }
+
+    private suspend fun snapCastOutOfAd() {
+        if (!_uiState.value.castState.isCasting) return
+        val episodeUrl = currentCastEpisodeUrl() ?: return
+        castController.refreshPlaybackPosition()
+        val positionMs = castController.state.value.currentPositionMs
+        val snapped = hlsPlaybackGateway.snapOutOfAd(episodeUrl, positionMs)
+        if (snapped == positionMs) {
+            lastAdSnapTargetMs = null
+            return
+        }
+        if (lastAdSnapTargetMs == snapped) return
+        lastAdSnapTargetMs = snapped
+        castController.seekTo(snapped)
+    }
+
+    private fun currentCastEpisodeUrl(): String? {
+        val state = _uiState.value
+        val sourceKey = state.pendingCastSourceKey ?: state.selectedPlaySource
+        val episodeIndex = state.pendingCastEpisodeIndex ?: state.selectedEpisode
+        return state.video
+            ?.playSources
+            ?.firstOrNull { it.key == sourceKey }
+            ?.episodes
+            ?.let { eps ->
+                eps.firstOrNull { it.index == episodeIndex } ?: eps.getOrNull(episodeIndex)
+            }
+            ?.url
+    }
+
     override fun onCleared() {
         castDiscoveryJob?.cancel()
+        castSkipJob?.cancel()
         super.onCleared()
     }
 }

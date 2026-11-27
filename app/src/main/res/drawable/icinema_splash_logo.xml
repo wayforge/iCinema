@@ -1,48 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="96dp"
     android:height="96dp"
     android:viewportWidth="96"
     android:viewportHeight="96">
-
     <group
         android:pivotX="48"
         android:pivotY="48"
-        android:scaleX="0.52"
-        android:scaleY="0.52">
-
-        <!-- White film strip curling out of a film reel, matching the monochrome splash mark. -->
+        android:scaleX="0.78"
+        android:scaleY="0.78">
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M70,28 A30,30 0,1 0,70 68"
+            android:strokeWidth="11"
+            android:strokeLineCap="round"
+            android:strokeColor="#FFFFFFFF" />
         <path
             android:fillColor="#FFFFFFFF"
-            android:pathData="M47,44
-            C46,32 51,20 61,14
-            C68,10 77,12 84,18
-            L94,27 L80,29
-            C74,24 68,21 64,24
-            C58,28 56,35 58,44 Z" />
-
-        <!-- Reel body. -->
-        <path
-            android:fillColor="#FFFFFFFF"
-            android:pathData="M61,59 A25,25 0,1 1,11 59 A25,25 0,1 1,61 59 Z" />
-
-        <!-- Reel holes and hub use the app background as the cut-out color. -->
-        <path
-            android:fillColor="#FF121212"
-            android:pathData="M28,43 A6,6 0,1 1,16 43 A6,6 0,1 1,28 43 Z
-            M50,42 A6,6 0,1 1,38 42 A6,6 0,1 1,50 42 Z
-            M56,60 A6,6 0,1 1,44 60 A6,6 0,1 1,56 60 Z
-            M42,76 A6,6 0,1 1,30 76 A6,6 0,1 1,42 76 Z
-            M26,63 A6,6 0,1 1,14 63 A6,6 0,1 1,26 63 Z
-            M39,58 A3,3 0,1 1,33 58 A3,3 0,1 1,39 58 Z" />
-
-        <!-- Film perforations along the curling strip. -->
-        <path
-            android:fillColor="#FF121212"
-            android:pathData="M58,19 L63,16 L66,20 L61,23 Z
-            M68,15 L73,15 L75,19 L70,20 Z
-            M78,20 L82,22 L85,25 L80,26 Z
-            M62,28 L67,25 L70,29 L65,32 Z
-            M58,37 L63,35 L65,40 L60,42 Z
-            M73,28 L78,27 L81,30 L76,32 Z" />
+            android:pathData="M42,33 L42,63 L68,48 Z" />
     </group>
 </vector>

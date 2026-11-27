@@ -273,7 +273,7 @@ class HlsDeliveryProxy @Inject constructor(
         // that starved Dispatchers.IO and delayed ExoPlayer's next m3u8/TS requests.
         ingestEngine.recordManifestSnapshot(originUrl, playlist)
         val target = request.target
-        val adUrls = ingestEngine.knownAdResourceUrls(originUrl)
+        val adUrls = ingestEngine.adUrlsForRewrite(originUrl)
         val rewritten = manifestRewriter.rewrite(
             playlistUrl = originUrl,
             playlist = playlist,

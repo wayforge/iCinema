@@ -15,7 +15,6 @@ import com.icinema.pages.download.EpisodeDownloadManager
 import com.icinema.pages.player.core.PlaybackMediaSourceFactory
 import com.icinema.pages.player.core.PlayerPreloadCoordinator
 import com.icinema.pages.player.core.hls.HlsAdDetectedEvent
-import com.icinema.pages.player.core.hls.HlsAdRule
 import com.icinema.pages.player.core.hls.HlsPlaybackGateway
 import com.icinema.pages.player.core.hls.HlsProxyTarget
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -42,11 +41,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 private const val PROGRESS_LOOP_INTERVAL_MS = 500L
 private const val PROGRESS_SAVE_INTERVAL_TICKS = 10
 
-/** Merge burst ad detections (whole breaks classify together) into one reload. */
+/** Merge burst ad detections (whole breaks classify together) into one seek. */
 private const val AD_SKIP_EVENT_DEBOUNCE_MS = 600L
-
-/** Within this window around the playhead the skip must seek; farther ads vanish via reload alone. */
-private const val AD_SKIP_POSITION_TOLERANCE_MS = 12_000L
 
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
@@ -88,9 +84,7 @@ class PlayerViewModel @Inject constructor(
     private var retriedPlaybackKey: String? = null
     private var shouldRefreshHomeOnExit: Boolean = false
     private val scrubbing = AtomicBoolean(false)
-
-    /** Proxy manifest URL of the currently prepared episode, reused for clean reloads. */
-    private var activePlaybackUrl: String? = null
+    private var lastAdSnapTargetMs: Long? = null
 
     /** Normalized ad URLs awaiting skip evaluation (debounce window / manual-mark dedup). */
     private val pendingAdSkips = LinkedHashSet<String>()
@@ -194,14 +188,7 @@ class PlayerViewModel @Inject constructor(
         when (intent) {
             is PlayerContract.UiIntent.Load -> load(intent.videoId, intent.sourceKey, intent.episodeIndex)
             PlayerContract.UiIntent.TogglePlayPause -> togglePlayPause()
-            is PlayerContract.UiIntent.SeekTo -> {
-                if (_uiState.value.castState.isCasting) {
-                    seekCastTo(intent.positionMs)
-                } else {
-                    player.seekTo(intent.positionMs)
-                    publishProgress(force = true)
-                }
-            }
+            is PlayerContract.UiIntent.SeekTo -> seekPlaybackTo(intent.positionMs)
 
             PlayerContract.UiIntent.SeekForward -> seekBy(10_000L)
             PlayerContract.UiIntent.SeekBackward -> seekBy(-10_000L)
@@ -460,14 +447,22 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun seekBy(deltaMs: Long) {
-        if (_uiState.value.castState.isCasting) {
-            seekCastTo(_uiState.value.currentPositionMs + deltaMs)
-            return
+        val duration = if (_uiState.value.castState.isCasting) {
+            _uiState.value.durationMs.coerceAtLeast(0L)
+        } else {
+            player.duration.coerceAtLeast(0L)
         }
-
-        val newPosition = (player.currentPosition + deltaMs).coerceIn(0L, player.duration.coerceAtLeast(0L))
-        player.seekTo(newPosition)
-        publishProgress(force = true)
+        val current = if (_uiState.value.castState.isCasting) {
+            _uiState.value.currentPositionMs
+        } else {
+            player.currentPosition.coerceAtLeast(0L)
+        }
+        val newPosition = if (duration > 0L) {
+            (current + deltaMs).coerceIn(0L, duration)
+        } else {
+            (current + deltaMs).coerceAtLeast(0L)
+        }
+        seekPlaybackTo(newPosition)
     }
 
     /**
@@ -513,7 +508,7 @@ class PlayerViewModel @Inject constructor(
             emitEffect(PlayerContract.UiEffect.ShowMessage(message))
             return
         }.playbackUrl
-        activePlaybackUrl = playbackUrl
+        lastAdSnapTargetMs = null
         synchronized(pendingAdSkips) { pendingAdSkips.clear() }
 
         withContext(Dispatchers.Main.immediate) {
@@ -639,33 +634,16 @@ class PlayerViewModel @Inject constructor(
             }
             result.onSuccess { markedSegment ->
                 showPlayerToast(markedSegment.message)
-                if (!_uiState.value.castState.isCasting) {
-                    skipJustMarkedAd(markedSegment.rule)
-                }
+                skipAdsAtPlayhead()
             }.onFailure { error ->
                 showPlayerToast(error.message ?: "广告标记失败")
             }
         }
     }
 
-    /**
-     * Jump straight out of the ad the user just marked. Reloading the proxy manifest
-     * exposes the updated clean timeline; the seek target is the first content
-     * boundary after the removed ad run.
-     */
-    private fun skipJustMarkedAd(rule: HlsAdRule) {
-        val episode = _uiState.value.currentEpisode ?: return
-        synchronized(pendingAdSkips) { pendingAdSkips.remove(rule.segmentUrl.trim().substringBefore('?')) }
-        val target = hlsPlaybackGateway.cleanSeekTargetAfterAd(episode.url, rule.segmentUrl)
-            ?: player.currentPosition.coerceAtLeast(0L)
-        reloadWithCleanPlaylist(seekPositionMs = target)
-    }
-
-    /** Auto-skip entry for mid-playback detections; local playback only. */
     private fun onHlsAdDetected(event: HlsAdDetectedEvent) {
         val state = _uiState.value
         val episode = state.currentEpisode ?: return
-        if (state.castState.isCasting) return
         if (event.rootUrl != episode.url && event.playlistUrl != episode.url) return
         val added = synchronized(pendingAdSkips) { pendingAdSkips.add(event.normalizedSegmentUrl) }
         if (!added) return
@@ -676,63 +654,48 @@ class PlayerViewModel @Inject constructor(
         if (adSkipFlushJob?.isActive == true) return
         adSkipFlushJob = viewModelScope.launch {
             delay(AD_SKIP_EVENT_DEBOUNCE_MS)
-            evaluatePendingAdSkips(player.currentPosition.coerceAtLeast(0L))
+            synchronized(pendingAdSkips) { pendingAdSkips.clear() }
+            skipAdsAtPlayhead()
         }
     }
 
-    private fun evaluatePendingAdSkips(currentPositionMs: Long) {
-        val state = _uiState.value
-        if (state.castState.isCasting) return
-        val episode = state.currentEpisode ?: return
-        val keys = synchronized(pendingAdSkips) {
-            val drained = pendingAdSkips.toList()
-            pendingAdSkips.clear()
-            drained
-        }
-        if (keys.isEmpty()) return
-        var earliestTargetMs = Long.MAX_VALUE
-        keys.forEach { key ->
-            hlsPlaybackGateway.cleanSeekTargetAfterAd(episode.url, key)?.let { target ->
-                earliestTargetMs = minOf(earliestTargetMs, target)
+    private suspend fun skipAdsAtPlayhead() {
+        if (scrubbing.get()) return
+        val episode = _uiState.value.currentEpisode ?: return
+        val isCasting = _uiState.value.castState.isCasting
+        val positionMs = if (isCasting) {
+            _uiState.value.castState.currentPositionMs
+        } else {
+            withContext(Dispatchers.Main.immediate) {
+                player.currentPosition.coerceAtLeast(0L)
             }
         }
-        if (earliestTargetMs == Long.MAX_VALUE) return
-        // Ads strictly ahead vanish via the reloaded manifest alone; only a boundary at/near
-        // the playhead needs an explicit seek onto the compressed clean timeline.
-        val leadMs = earliestTargetMs - currentPositionMs
-        val seekPositionMs = if (
-            leadMs >= -AD_SKIP_POSITION_TOLERANCE_MS &&
-            leadMs <= AD_SKIP_POSITION_TOLERANCE_MS
-        ) {
-            earliestTargetMs
-        } else {
-            currentPositionMs
+        val snapped = hlsPlaybackGateway.snapOutOfAd(episode.url, positionMs)
+        if (snapped == positionMs) {
+            lastAdSnapTargetMs = null
+            return
         }
-        Log.i(
-            "iCinemaPlayer",
-            "clean reload for ads boundary=$earliestTargetMs pos=$currentPositionMs seek=$seekPositionMs"
-        )
-        reloadWithCleanPlaylist(seekPositionMs)
+        if (lastAdSnapTargetMs == snapped) return
+        lastAdSnapTargetMs = snapped
+        withContext(Dispatchers.Main.immediate) {
+            applySeek(snapped)
+        }
     }
 
-    /**
-     * Swap in the latest proxy manifest (newly classified ads stripped) and continue at
-     * [seekPositionMs] on the clean timeline. ExoPlayer mutations stay on Main.
-     */
-    private fun reloadWithCleanPlaylist(seekPositionMs: Long) {
-        if (scrubbing.get()) return
-        val playbackUrl = activePlaybackUrl ?: return
-        val wasPlaying = player.isPlaying
-        player.stop()
-        player.setMediaItem(
-            MediaItem.Builder()
-                .setUri(playbackUrl)
-                .setMimeType(MimeTypes.APPLICATION_M3U8)
-                .build()
-        )
-        player.prepare()
-        player.seekTo(seekPositionMs.coerceAtLeast(0L))
-        player.playWhenReady = wasPlaying
+    private fun seekPlaybackTo(positionMs: Long) {
+        val episode = _uiState.value.currentEpisode ?: return
+        val snapped = hlsPlaybackGateway.snapOutOfAd(episode.url, positionMs)
+        lastAdSnapTargetMs = if (snapped == positionMs) null else snapped
+        applySeek(snapped)
+    }
+
+    private fun applySeek(positionMs: Long) {
+        if (_uiState.value.castState.isCasting) {
+            seekCastTo(positionMs)
+            return
+        }
+        player.seekTo(positionMs.coerceAtLeast(0L))
+        publishProgress(force = true)
     }
 
     private fun persistPlayerSettings() {
@@ -790,6 +753,7 @@ class PlayerViewModel @Inject constructor(
                 val snapshot = capturePlaybackSnapshot()
                 if (snapshot != null) {
                     publishProgressFromSnapshot(snapshot)
+                    skipAdsAtPlayhead()
                 }
                 saveTick += 1
                 if (saveTick >= PROGRESS_SAVE_INTERVAL_TICKS && snapshot != null) {
@@ -949,6 +913,7 @@ class PlayerViewModel @Inject constructor(
         castProgressJob = viewModelScope.launch {
             while (isActive && castController.state.value.isCasting) {
                 castController.refreshPlaybackPosition()
+                skipAdsAtPlayhead()
                 saveCurrentProgress(clearCompleted = false)
                 delay(5_000L)
             }

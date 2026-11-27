@@ -9,7 +9,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Unified entry for local playback and cast: L1 ingest until first content TS ready,
- * then L2 delivery proxy URL for a clean playlist.
+ * freeze known ads into the VOD playlist, then L2 proxy URL.
  */
 @Singleton
 class HlsPlaybackGateway @Inject constructor(
@@ -33,6 +33,7 @@ class HlsPlaybackGateway @Inject constructor(
                 Log.e(TAG, "prepare not ready: $detail")
                 error(detail)
             }
+            ingestEngine.freezeAdIndex(originUrl)
             val playbackUrl = deliveryProxy.proxyUrl(
                 originUrl = originUrl,
                 type = HlsProxyResourceType.Manifest,
@@ -94,12 +95,11 @@ class HlsPlaybackGateway @Inject constructor(
     val hlsAdDetectedEvents: SharedFlow<HlsAdDetectedEvent>
         get() = ingestEngine.adDetectedEvents
 
-    /**
-     * Clean-timeline ms to land on after skipping the ad run starting at [adSegmentUrl];
-     * null when the segment or snapshot cannot be resolved.
-     */
-    fun cleanSeekTargetAfterAd(originUrl: String, adSegmentUrl: String): Long? {
-        return ingestEngine.cleanSeekTargetAfterAd(originUrl, adSegmentUrl)
+    fun activeOriginUrl(): String? = ingestEngine.activeRoot()
+
+    /** If [positionMs] is inside an ad still on the frozen player timeline, snap past it. */
+    fun snapOutOfAd(originUrl: String, positionMs: Long): Long {
+        return ingestEngine.snapOutOfAd(originUrl, positionMs)
     }
 
     fun markCurrentSegmentAsAd(
