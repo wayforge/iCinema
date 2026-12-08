@@ -89,11 +89,12 @@ private fun EpisodeSelectionSheet(
     onSelectEpisode: (Int) -> Unit
 ) {
     val total = episodes.size
+    val selectedPosition = episodes.indexOfFirst { it.index == selectedEpisodeIndex }.coerceAtLeast(0)
     var selectedRange by remember(total) {
-        mutableIntStateOf(episodeRangeIndex(selectedEpisodeIndex, total))
+        mutableIntStateOf(episodeRangeIndex(selectedPosition, total))
     }
-    LaunchedEffect(selectedEpisodeIndex, total) {
-        selectedRange = episodeRangeIndex(selectedEpisodeIndex, total)
+    LaunchedEffect(selectedPosition, total) {
+        selectedRange = episodeRangeIndex(selectedPosition, total)
     }
 
     Column(

@@ -52,7 +52,8 @@ class DetailReducer @Inject constructor() {
             is DetailContract.Mutation.PlaySourceChanged -> {
                 current.copy(
                     selectedPlaySource = mutation.source,
-                    selectedEpisode = 0,
+                    selectedEpisode = current.video?.playSources?.firstOrNull { it.key == mutation.source }
+                        ?.episodes?.firstOrNull()?.index ?: 0,
                     selectedRange = 0
                 )
             }
@@ -64,6 +65,14 @@ class DetailReducer @Inject constructor() {
             is DetailContract.Mutation.EpisodeChanged -> {
                 current.copy(selectedEpisode = mutation.episode)
             }
+
+            is DetailContract.Mutation.PlaybackRestored -> current.copy(
+                selectedPlaySource = mutation.sourceKey,
+                selectedEpisode = mutation.episodeIndex,
+                selectedRange = mutation.rangeIndex,
+                hasPlaybackHistory = mutation.hasPlaybackHistory,
+                restoredByFallback = mutation.restoredByFallback
+            )
 
             is DetailContract.Mutation.CastSheetChanged -> {
                 current.copy(

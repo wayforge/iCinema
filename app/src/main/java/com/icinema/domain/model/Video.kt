@@ -1,5 +1,7 @@
 package com.icinema.domain.model
 
+import java.net.URI
+
 /**
  * Domain 层视频模型
  * 由 domain 层使用，不依赖 data 层
@@ -36,10 +38,10 @@ data class Video(
 
         val sourceList = playFrom.split("$$$")
             .map { it.trim() }
-            .filter { it.isNotEmpty() }
         val urlGroupList = playUrl.split("$$$")
 
         return sourceList.mapIndexedNotNull { sourceIndex, sourceKey ->
+            if (sourceKey.isEmpty()) return@mapIndexedNotNull null
             val episodes = parseEpisodeGroup(urlGroupList.getOrNull(sourceIndex).orEmpty())
             if (episodes.isEmpty()) null else PlaySource(key = sourceKey, episodes = episodes)
         }
@@ -55,7 +57,7 @@ data class Video(
 
                 val title = parts[0].trim().ifBlank { "第${index + 1}集" }
                 val url = parts[1].trim()
-                if (url.isBlank()) {
+                if (!isSupportedHlsUrl(url)) {
                     return@mapIndexedNotNull null
                 }
 
@@ -63,8 +65,15 @@ data class Video(
                     index = index,
                     title = title,
                     url = url,
-                    isHls = url.contains("m3u8", ignoreCase = true)
+                    isHls = true
                 )
             }
     }
 }
+
+/** The playback gateway consumes HTTP HLS manifests; web player pages need a separate resolver. */
+fun isSupportedHlsUrl(url: String): Boolean = runCatching {
+    val uri = URI(url)
+    (uri.scheme.equals("https", ignoreCase = true) || uri.scheme.equals("http", ignoreCase = true)) &&
+        !uri.host.isNullOrBlank() && uri.path.orEmpty().endsWith(".m3u8", ignoreCase = true)
+}.getOrDefault(false)

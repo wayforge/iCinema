@@ -57,11 +57,7 @@ internal object HomePreviewData {
                 completed = false
             )
         ),
-        historyCount = 18,
-        searchHistory = listOf("城市", "科幻", "纪录片"),
-        hotKeywords = listOf("影院", "追光者", "风暴", "银河"),
-        recommendedVideos = videos.take(4),
-        sortMode = HomeContract.SortMode.Latest
+        searchHistory = listOf("城市", "科幻", "纪录片")
     )
 
     private fun video(

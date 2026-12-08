@@ -2,12 +2,18 @@ package com.icinema.pages.home
 
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalFocusManager
 
 @Composable
 fun HomeScreen(
@@ -18,12 +24,24 @@ fun HomeScreen(
     onOpenCategoryEditor: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenFavorite: () -> Unit,
-    onOpenDownloads: () -> Unit,
-    onOpenAdFilter: () -> Unit
+    onOpenDownloads: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var selectedTabName by rememberSaveable { mutableStateOf(HomeTab.Discover.name) }
     val selectedTab = remember(selectedTabName) { HomeTab.valueOf(selectedTabName) }
+    val focusManager = LocalFocusManager.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.refreshPlaybackDrivenSections()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    BackHandler(enabled = selectedTab != HomeTab.Discover) {
+        focusManager.clearFocus()
+        selectedTabName = HomeTab.Discover.name
+    }
 
     HomeShell(
         state = state,
@@ -31,6 +49,7 @@ fun HomeScreen(
         snackbarHostState = snackbarHostState,
         onTabSelected = { tab ->
             if (tab != selectedTab) {
+                focusManager.clearFocus()
                 selectedTabName = tab.name
             }
         },
@@ -45,7 +64,7 @@ fun HomeScreen(
         onRetrySearch = {
             val query = state.searchState.query
             if (query.isNotBlank()) {
-                viewModel.handleIntent(HomeContract.UiIntent.Search(query))
+                viewModel.handleIntent(HomeContract.UiIntent.RefreshSearch)
             }
         },
         onVideoClick = onVideoClick,
@@ -75,11 +94,7 @@ fun HomeScreen(
         onOpenHistory = onOpenHistory,
         onOpenFavorite = onOpenFavorite,
         onOpenDownloads = onOpenDownloads,
-        onOpenAdFilter = onOpenAdFilter,
         onContinueWatchingClick = onContinueWatchingClick,
-        onSortChange = { sortMode ->
-            viewModel.handleIntent(HomeContract.UiIntent.ChangeSort(sortMode))
-        },
         onLoadMoreDiscover = { categoryId ->
             viewModel.handleIntent(HomeContract.UiIntent.LoadMoreDiscoverCategory(categoryId))
         },

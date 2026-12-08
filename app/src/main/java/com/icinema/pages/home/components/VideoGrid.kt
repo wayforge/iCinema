@@ -1,6 +1,5 @@
 package com.icinema.pages.home.components
 
-import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,18 +20,14 @@ import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.icinema.domain.model.Video
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterialApi::class)
 @Composable
@@ -44,17 +39,15 @@ internal fun VideoGrid(
     isLoadingMore: Boolean,
     error: String?,
     hasMorePages: Boolean,
-    snackbarHostState: SnackbarHostState,
     onRetry: () -> Unit,
     onRefresh: (() -> Unit)?,
     onVideoClick: (Long) -> Unit,
     onLoadMore: () -> Unit,
     emptyContent: @Composable () -> Unit,
     modifier: Modifier = Modifier,
-    enablePullRefresh: Boolean = false
+    enablePullRefresh: Boolean = false,
+    header: (@Composable () -> Unit)? = null
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
     val pullRefreshState = if (enablePullRefresh && onRefresh != null) {
         rememberPullRefreshState(
@@ -67,7 +60,7 @@ internal fun VideoGrid(
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyVerticalGrid(
-            columns = GridCells.Fixed(3),
+            columns = GridCells.Adaptive(104.dp),
             state = gridState,
             modifier = Modifier
                 .fillMaxSize()
@@ -78,10 +71,13 @@ internal fun VideoGrid(
                         Modifier
                     }
                 ),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (header != null) {
+                item(key = "header", span = { GridItemSpan(maxLineSpan) }) { header() }
+            }
             when {
                 isLoading && videos.isEmpty() -> {
                     items(6) {
@@ -119,24 +115,16 @@ internal fun VideoGrid(
                         items = videos,
                         key = { it.id }
                     ) { video ->
-                        VideoCard(
+                        PosterCard(
                             video = video,
-                            onClick = { onVideoClick(video.id) },
-                            onFavorite = {
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("已收藏: ${it.name}")
-                                }
-                            },
-                            onShare = {
-                                val sendIntent = Intent().apply {
-                                    action = Intent.ACTION_SEND
-                                    putExtra(Intent.EXTRA_TEXT, "来看看《${it.name}》")
-                                    type = "text/plain"
-                                }
-                                val shareIntent = Intent.createChooser(sendIntent, null)
-                                context.startActivity(shareIntent)
-                            }
+                            onClick = { onVideoClick(video.id) }
                         )
+                    }
+
+                    if (error != null) {
+                        item(key = "retry", span = { GridItemSpan(maxLineSpan) }) {
+                            SimpleErrorState(message = error, onRetry = onRetry)
+                        }
                     }
 
                     if (isLoadingMore) {
@@ -160,9 +148,6 @@ internal fun VideoGrid(
                                 )
                             }
                         }
-                        items(3) {
-                            VideoCardSkeleton()
-                        }
                     }
 
                     if (!isLoadingMore && videos.isNotEmpty() && !hasMorePages) {
@@ -175,14 +160,14 @@ internal fun VideoGrid(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = "—— 已经到底啦 ——",
+                                    text = "已显示全部影片",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
                                     text = "共 ${videos.size} 个视频",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
@@ -218,6 +203,8 @@ internal fun VideoGrid(
         isLoading,
         isBackgroundLoading,
         isLoadingMore,
+        isRefreshing,
+        error,
         hasMorePages
     ) {
         snapshotFlow {
@@ -232,6 +219,8 @@ internal fun VideoGrid(
                 !isLoading &&
                 !isBackgroundLoading &&
                 !isLoadingMore &&
+                !isRefreshing &&
+                error == null &&
                 hasMorePages
             ) {
                 onLoadMore()

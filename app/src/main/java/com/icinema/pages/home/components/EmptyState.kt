@@ -2,6 +2,10 @@ package com.icinema.pages.home.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,6 +50,8 @@ internal fun SimpleEmptyState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        Icon(Icons.Outlined.Search, contentDescription = null,
+            modifier = Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,

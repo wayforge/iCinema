@@ -5,11 +5,6 @@ import com.icinema.domain.model.Video
 import com.icinema.domain.model.WatchHistoryItem
 
 object HomeContract {
-    enum class SortMode {
-        Latest,
-        Name
-    }
-
     data class VideoSectionState(
         val isLoading: Boolean = false,
         val isBackgroundLoading: Boolean = false,
@@ -37,11 +32,7 @@ object HomeContract {
         val selectedCategoryId: Int? = null,
         val selectedCategoryIds: Set<Int> = emptySet(),
         val continueWatching: List<WatchHistoryItem> = emptyList(),
-        val historyCount: Int = 0,
         val searchHistory: List<String> = emptyList(),
-        val hotKeywords: List<String> = emptyList(),
-        val recommendedVideos: List<Video> = emptyList(),
-        val sortMode: SortMode = SortMode.Latest,
         /** running + queued download tasks */
         val downloadActiveCount: Int = 0,
         val downloadRunning: Boolean = false,
@@ -72,8 +63,6 @@ object HomeContract {
         data object LoadSearchSuggestions : UiIntent
         data class QuickSearch(val keyword: String) : UiIntent
         data object ClearSearchHistory : UiIntent
-        data object LoadRecommendations : UiIntent
-        data class ChangeSort(val sortMode: SortMode) : UiIntent
         data class OpenVideoDetail(val videoId: Long) : UiIntent
         data class OpenContinueWatching(
             val videoId: Long,
@@ -124,7 +113,7 @@ object HomeContract {
             val query: String
         ) : Mutation
 
-        data class SearchLoadFailed(val message: String) : Mutation
+        data class SearchLoadFailed(val message: String, val query: String) : Mutation
         data object SearchCleared : Mutation
         data class CategoryChanged(val categoryId: Int?) : Mutation
         data class VisibleCategoriesUpdated(
@@ -137,15 +126,8 @@ object HomeContract {
         ) : Mutation
 
         data class SearchSuggestionsLoaded(
-            val history: List<String>,
-            val hotKeywords: List<String>
+            val history: List<String>
         ) : Mutation
-
-        data class RecommendationsLoaded(
-            val videos: List<Video>
-        ) : Mutation
-
-        data class SortChanged(val sortMode: SortMode) : Mutation
 
         data class DownloadStatusChanged(
             val activeCount: Int,

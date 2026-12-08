@@ -76,7 +76,7 @@ class PlayerActivity : ComponentActivity() {
         val episodeIndex = intent.getIntExtra(EXTRA_EPISODE_INDEX, 0)
 
         setContent {
-            iCinemaTheme {
+            iCinemaTheme(darkTheme = true) {
                 Surface(
                     modifier = Modifier
                         .fillMaxSize()

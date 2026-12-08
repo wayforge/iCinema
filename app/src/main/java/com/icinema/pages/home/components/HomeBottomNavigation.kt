@@ -21,7 +21,7 @@ internal fun HomeBottomNavigation(
     modifier: Modifier = Modifier
 ) {
     NavigationBar(
-        tonalElevation = 6.dp,
+        tonalElevation = 0.dp,
         containerColor = MaterialTheme.colorScheme.surface,
         modifier = modifier.fillMaxWidth()
     ) {
@@ -33,7 +33,7 @@ internal fun HomeBottomNavigation(
                 icon = {
                     Icon(
                         imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
-                        contentDescription = tab.label
+                        contentDescription = null
                     )
                 },
                 label = { Text(tab.label) },

@@ -17,12 +17,23 @@ class CategoryReducer @Inject constructor() {
                     categories = mutation.categories,
                     editingCategoryIds = mutation.editingCategoryIds,
                     isLoading = false,
-                    error = null
+                    error = null,
+                    hasLoaded = true,
+                    savedCategoryIds = mutation.editingCategoryIds
                 )
             }
 
             is CategoryContract.Mutation.CategoryToggled -> {
-                current.copy(editingCategoryIds = mutation.categoryIds)
+                if (!current.canEdit) {
+                    current
+                } else {
+                    val validIds = current.categories.map { it.id }.toSet()
+                    if (validIds.containsAll(mutation.categoryIds)) {
+                        current.copy(editingCategoryIds = mutation.categoryIds)
+                    } else {
+                        current
+                    }
+                }
             }
 
             is CategoryContract.Mutation.LoadFailed -> {

@@ -24,6 +24,7 @@ object DetailContract {
     sealed interface UiIntent {
         data class LoadVideo(val videoId: Long) : UiIntent
         data object RetryLoad : UiIntent
+        data object RefreshPlayback : UiIntent
         data class SelectPlaySource(val source: String) : UiIntent
         data class SelectRange(val range: Int) : UiIntent
         data class SelectEpisode(val episode: Int) : UiIntent
@@ -67,6 +68,13 @@ object DetailContract {
         data class PlaySourceChanged(val source: String) : Mutation
         data class RangeChanged(val range: Int) : Mutation
         data class EpisodeChanged(val episode: Int) : Mutation
+        data class PlaybackRestored(
+            val sourceKey: String?,
+            val episodeIndex: Int,
+            val rangeIndex: Int,
+            val hasPlaybackHistory: Boolean,
+            val restoredByFallback: Boolean
+        ) : Mutation
         data class CastSheetChanged(
             val visible: Boolean,
             val sourceKey: String? = null,

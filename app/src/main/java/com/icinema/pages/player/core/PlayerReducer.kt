@@ -8,10 +8,12 @@ class PlayerReducer @Inject constructor() {
         mutation: PlayerContract.Mutation
     ): PlayerContract.UiState {
         return when (mutation) {
+            is PlayerContract.Mutation.PreparationChanged -> current.copy(isPreparing = mutation.preparing)
             is PlayerContract.Mutation.LoadStarted -> {
                 current.copy(
                     videoId = mutation.videoId,
                     isLoading = true,
+                    isPreparing = false,
                     error = null,
                     selectedSourceKey = mutation.sourceKey,
                     selectedEpisodeIndex = mutation.episodeIndex,
@@ -32,11 +34,10 @@ class PlayerReducer @Inject constructor() {
                     currentEpisode = mutation.currentEpisode,
                     isLoading = false,
                     error = null,
-                    canPlayNext = mutation.episodeIndex < mutation.playSources
+                    canPlayNext = mutation.playSources
                         .firstOrNull { it.key == mutation.sourceKey }
                         ?.episodes
-                        ?.lastIndex
-                        .orMinusOne(),
+                        ?.any { it.index > mutation.episodeIndex } == true,
                     resumePositionMs = mutation.resumePositionMs
                 )
             }
@@ -45,6 +46,7 @@ class PlayerReducer @Inject constructor() {
                 current.copy(
                     isLoading = false,
                     error = mutation.message,
+                    isPreparing = false,
                     isPlaying = false,
                     isBuffering = false
                 )

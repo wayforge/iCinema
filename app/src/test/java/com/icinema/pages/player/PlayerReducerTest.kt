@@ -8,6 +8,20 @@ class PlayerReducerTest {
     private val reducer = PlayerReducer()
 
     @Test
+    fun `next episode availability uses original identity rather than filtered count`() {
+        val first = com.icinema.domain.model.PlayableEpisode(2, "第3集", "https://example.test/3.m3u8", true)
+        val last = com.icinema.domain.model.PlayableEpisode(5, "第6集", "https://example.test/6.m3u8", true)
+        val video = com.icinema.domain.model.Video(1, "测试", "", null, null, null,
+            null, null, null, null, null, null, null, null)
+        val state = reducer.reduce(PlayerContract.UiState(), PlayerContract.Mutation.LoadSucceeded(
+            videoId = 1, video = video,
+            playSources = listOf(com.icinema.domain.model.PlaySource("hls", listOf(first, last))),
+            sourceKey = "hls", episodeIndex = 2, currentEpisode = first, resumePositionMs = null
+        ))
+        assertEquals(true, state.canPlayNext)
+    }
+
+    @Test
     fun `stores error detail and clears it with the next error reset`() {
         val failed = reducer.reduce(
             PlayerContract.UiState(),

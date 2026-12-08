@@ -3,8 +3,7 @@ package com.icinema.ui.theme
 import android.app.Activity
 import android.graphics.Color as AndroidColor
 import android.os.Build
-import android.view.View
-import android.view.WindowInsetsController
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
@@ -18,11 +17,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 /** Apply the app-wide edge-to-edge policy before the first Compose frame. */
 fun ComponentActivity.enableICinemaEdgeToEdge() {
     enableEdgeToEdge(
-        navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
     )
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         window.isNavigationBarContrastEnforced = false
@@ -30,17 +30,17 @@ fun ComponentActivity.enableICinemaEdgeToEdge() {
 }
 
 // 亮黑色主题配色 - 柔和蓝色强调色
-private val LightBlackPrimary = Color(0xFF64B5F6)
+private val LightBlackPrimary = Color(0xFF82D5C3)
 private val LightBlackOnPrimary = Color(0xFF000000)
-private val LightBlackPrimaryContainer = Color(0xFF1E3A5F)
-private val LightBlackOnPrimaryContainer = Color(0xFFD1E4FF)
+private val LightBlackPrimaryContainer = Color(0xFF124F43)
+private val LightBlackOnPrimaryContainer = Color(0xFFB8F2E2)
 
-private val LightBlackSecondary = Color(0xFFBB86FC)
+private val LightBlackSecondary = Color(0xFFB3CCC2)
 private val LightBlackOnSecondary = Color(0xFF000000)
-private val LightBlackSecondaryContainer = Color(0xFF4A3000)
-private val LightBlackOnSecondaryContainer = Color(0xFFFFDDB3)
+private val LightBlackSecondaryContainer = Color(0xFF304A40)
+private val LightBlackOnSecondaryContainer = Color(0xFFD6E9E0)
 
-private val LightBlackTertiary = Color(0xFF03DAC6)
+private val LightBlackTertiary = Color(0xFFB3CCC2)
 private val LightBlackOnTertiary = Color(0xFF000000)
 private val LightBlackTertiaryContainer = Color(0xFF004D40)
 private val LightBlackOnTertiaryContainer = Color(0xFFA7F3EC)
@@ -50,14 +50,14 @@ private val LightBlackOnError = Color(0xFF000000)
 private val LightBlackErrorContainer = Color(0xFF93000A)
 private val LightBlackOnErrorContainer = Color(0xFFFFDAD6)
 
-private val LightBlackBackground = Color(0xFF121212)
-private val LightBlackOnBackground = Color(0xFFE1E1E1)
-private val LightBlackSurface = Color(0xFF1E1E1E)
-private val LightBlackOnSurface = Color(0xFFE1E1E1)
-private val LightBlackSurfaceVariant = Color(0xFF2D2D2D)
-private val LightBlackOnSurfaceVariant = Color(0xFFCACACA)
-private val LightBlackOutline = Color(0xFF424242)
-private val LightBlackOutlineVariant = Color(0xFF424242)
+private val LightBlackBackground = Color(0xFF101715)
+private val LightBlackOnBackground = Color(0xFFE4ECE7)
+private val LightBlackSurface = Color(0xFF151F1C)
+private val LightBlackOnSurface = Color(0xFFE4ECE7)
+private val LightBlackSurfaceVariant = Color(0xFF283830)
+private val LightBlackOnSurfaceVariant = Color(0xFFB7C9BF)
+private val LightBlackOutline = Color(0xFF82958A)
+private val LightBlackOutlineVariant = Color(0xFF3B4B42)
 
 private val LightBlackScrim = Color(0xFF000000)
 
@@ -93,7 +93,37 @@ val LightBlackColorScheme = darkColorScheme(
     scrim = LightBlackScrim,
     inverseSurface = LightBlackInverseSurface,
     inverseOnSurface = LightBlackInverseOnSurface,
-    inversePrimary = LightBlackInversePrimary
+    inversePrimary = LightBlackInversePrimary,
+    surfaceContainerLowest = Color(0xFF0C120F),
+    surfaceContainerLow = Color(0xFF151F1C),
+    surfaceContainer = Color(0xFF1B2621),
+    surfaceContainerHigh = Color(0xFF243029),
+    surfaceContainerHighest = Color(0xFF2D3932)
+)
+
+private val DayColorScheme = lightColorScheme(
+    primary = Color(0xFF006B57),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFD0EFE3),
+    onPrimaryContainer = Color(0xFF0D4F3E),
+    secondary = Color(0xFF486459),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFDDEAE2),
+    onSecondaryContainer = Color(0xFF253E32),
+    tertiary = Color(0xFF486459),
+    background = Color(0xFFF7F8F5),
+    onBackground = Color(0xFF18231D),
+    surface = Color(0xFFF7F8F5),
+    onSurface = Color(0xFF18231D),
+    surfaceVariant = Color(0xFFE5EDE6),
+    onSurfaceVariant = Color(0xFF516057),
+    outline = Color(0xFF75867A),
+    outlineVariant = Color(0xFFD1DDD3),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFF0F4EE),
+    surfaceContainer = Color(0xFFEBF0E9),
+    surfaceContainerHigh = Color(0xFFE5EBE3),
+    surfaceContainerHighest = Color(0xFFDFE5DE)
 )
 
 val ICinemaTypography = Typography(
@@ -200,10 +230,10 @@ val ICinemaTypography = Typography(
 
 @Composable
 fun iCinemaTheme(
-    darkTheme: Boolean = true,
+    darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
-    val colorScheme = LightBlackColorScheme
+    val colorScheme = if (darkTheme) LightBlackColorScheme else DayColorScheme
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -216,15 +246,9 @@ fun iCinemaTheme(
                 window.isNavigationBarContrastEnforced = false
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                window.insetsController?.setSystemBarsAppearance(
-                    0,
-                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                window.decorView.systemUiVisibility = window.decorView.systemUiVisibility and
-                        (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR).inv()
+            WindowInsetsControllerCompat(window, view).apply {
+                isAppearanceLightStatusBars = !darkTheme
+                isAppearanceLightNavigationBars = !darkTheme
             }
         }
     }

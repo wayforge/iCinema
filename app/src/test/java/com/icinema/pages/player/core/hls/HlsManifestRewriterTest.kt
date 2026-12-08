@@ -1,11 +1,63 @@
 package com.icinema.pages.player.core.hls
 
+import com.icinema.data.network.ResourceUrlResolver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HlsManifestRewriterTest {
     private val rewriter = HlsManifestRewriter()
+
+    @Test
+    fun `keeps original relative variant identity while transport migrates the host`() {
+        val playlist = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n3000k/hls/mixed.m3u8"
+        val children = rewriter.extractChildManifestUrls(
+            "https://vip.dytt-tvs.com/20260825/34250/index.m3u8",
+            playlist
+        )
+
+        assertEquals(listOf("https://vip.dytt-tvs.com/20260825/34250/3000k/hls/mixed.m3u8"), children)
+        assertEquals(
+            "https://svip.dyttplay1.com/20260825/34250/3000k/hls/mixed.m3u8",
+            ResourceUrlResolver().resolve(children.single())
+        )
+    }
+
+    @Test
+    fun `keeps old key map and segment identities for existing HLS caches`() {
+        val playlist = """
+            #EXTM3U
+            #EXT-X-KEY:METHOD=AES-128,URI="keys/file.key?sig=a%2Fb"
+            #EXT-X-MAP:URI="init.mp4"
+            #EXTINF:6.0,
+            segment.ts?hash=a%2Bb
+            #EXTINF:6.0,
+            https://play.phimgood.com/other/segment.ts?hash=c%2Fd
+        """.trimIndent()
+        val result = rewriter.rewrite(
+            playlistUrl = "https://vip.dytt-tvs.com/path/index.m3u8",
+            playlist = playlist
+        ) { url, _ -> url }
+
+        assertEquals(
+            listOf(
+                "https://vip.dytt-tvs.com/path/keys/file.key?sig=a%2Fb",
+                "https://vip.dytt-tvs.com/path/init.mp4",
+                "https://vip.dytt-tvs.com/path/segment.ts?hash=a%2Bb",
+                "https://play.phimgood.com/other/segment.ts?hash=c%2Fd"
+            ),
+            result.prefetchUrls
+        )
+        assertEquals(
+            listOf(
+                "https://svip.dyttplay1.com/path/keys/file.key?sig=a%2Fb",
+                "https://svip.dyttplay1.com/path/init.mp4",
+                "https://svip.dyttplay1.com/path/segment.ts?hash=a%2Bb",
+                "https://play.dyttzyv.com/other/segment.ts?hash=c%2Fd"
+            ),
+            result.prefetchUrls.map(ResourceUrlResolver()::resolve)
+        )
+    }
 
     @Test
     fun `rewrites master playlist variant urls as manifests`() {

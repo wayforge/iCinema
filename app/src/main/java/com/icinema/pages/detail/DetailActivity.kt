@@ -85,6 +85,7 @@ private fun DetailScreen(
     val playerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        viewModel.handleIntent(DetailContract.UiIntent.RefreshPlayback)
         val shouldRefresh = result.data?.getBooleanExtra(PlayerActivity.EXTRA_HOME_REFRESH, false) == true
         if (result.resultCode == Activity.RESULT_OK && shouldRefresh) {
             shouldRefreshHomeOnExit.value = true

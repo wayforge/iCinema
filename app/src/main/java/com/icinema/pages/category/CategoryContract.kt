@@ -7,8 +7,13 @@ object CategoryContract {
         val categories: List<Category> = emptyList(),
         val editingCategoryIds: Set<Int> = emptySet(),
         val isLoading: Boolean = false,
-        val error: String? = null
-    )
+        val error: String? = null,
+        val hasLoaded: Boolean = false,
+        val savedCategoryIds: Set<Int> = emptySet()
+    ) {
+        val canEdit: Boolean get() = hasLoaded && !isLoading && error == null
+        val isDirty: Boolean get() = editingCategoryIds != savedCategoryIds
+    }
 
     sealed interface UiIntent {
         data object Load : UiIntent

@@ -4,17 +4,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Block
-import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
-import com.icinema.pages.home.components.DownloadHeaderAction
 import com.icinema.pages.home.components.HomeBottomNavigation
 import com.icinema.pages.home.components.PageHeader
 import com.icinema.pages.home.discover.DiscoverPage
@@ -42,37 +42,24 @@ internal fun HomeShell(
     onOpenHistory: () -> Unit,
     onOpenFavorite: () -> Unit,
     onOpenDownloads: () -> Unit,
-    onOpenAdFilter: () -> Unit,
     onContinueWatchingClick: (Long, String, Int) -> Unit,
-    onSortChange: (HomeContract.SortMode) -> Unit,
     onLoadMoreDiscover: (Int?) -> Unit,
     onLoadMoreSearch: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tabStateHolder = rememberSaveableStateHolder()
     Scaffold(
         topBar = {
             PageHeader(
-                sectionTitle = selectedTab.label,
+                sectionTitle = if (selectedTab == HomeTab.Discover) "iCinema" else selectedTab.label,
                 actions = {
                     if (selectedTab == HomeTab.Discover) {
-                        IconButton(onClick = onOpenCategoryEditor) {
+                        TextButton(onClick = { onTabSelected(HomeTab.Search) }) {
                             Icon(
-                                imageVector = Icons.Outlined.Tune,
-                                contentDescription = "调整首页分类"
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = null
                             )
-                        }
-                    } else if (selectedTab == HomeTab.Mine) {
-                        DownloadHeaderAction(
-                            activeCount = state.downloadActiveCount,
-                            running = state.downloadRunning,
-                            progress = state.downloadProgress,
-                            onClick = onOpenDownloads
-                        )
-                        IconButton(onClick = onOpenAdFilter) {
-                            Icon(
-                                imageVector = Icons.Outlined.Block,
-                                contentDescription = "广告过滤"
-                            )
+                            Text("搜索影片")
                         }
                     }
                 }
@@ -89,54 +76,48 @@ internal fun HomeShell(
         },
         modifier = modifier
     ) { paddingValues ->
-        when (selectedTab) {
-            HomeTab.Discover -> {
-                DiscoverPage(
-                    state = state,
-                    snackbarHostState = snackbarHostState,
-                    onRetry = onRetryDiscover,
-                    onVideoClick = onVideoClick,
-                    onRefresh = onRefreshDiscover,
-                    onCategorySelected = onCategorySelected,
-                    onLoadMore = onLoadMoreDiscover,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(paddingValues)
-                )
-            }
+        tabStateHolder.SaveableStateProvider(selectedTab.name) {
+            when (selectedTab) {
+                HomeTab.Discover -> {
+                    DiscoverPage(
+                        state = state,
+                        onRetry = onRetryDiscover,
+                        onVideoClick = onVideoClick,
+                        onRefresh = onRefreshDiscover,
+                        onCategorySelected = onCategorySelected,
+                        onLoadMore = onLoadMoreDiscover,
+                        onContinueWatchingClick = onContinueWatchingClick,
+                        onOpenHistory = onOpenHistory,
+                        modifier = Modifier.fillMaxSize().padding(paddingValues)
+                    )
+                }
 
-            HomeTab.Search -> {
-                SearchPage(
-                    state = state,
-                    snackbarHostState = snackbarHostState,
-                    onRetry = onRetrySearch,
-                    onSearch = onSearch,
-                    onSearchInputChange = onSearchInputChange,
-                    onQuickSearch = onQuickSearch,
-                    onRefresh = onRefreshSearch,
-                    onClearSearch = onClearSearch,
-                    onClearSearchHistory = onClearSearchHistory,
-                    onVideoClick = onVideoClick,
-                    onLoadMore = onLoadMoreSearch,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(paddingValues)
-                )
-            }
+                HomeTab.Search -> {
+                    SearchPage(
+                        state = state,
+                        onRetry = onRetrySearch,
+                        onSearch = onSearch,
+                        onSearchInputChange = onSearchInputChange,
+                        onQuickSearch = onQuickSearch,
+                        onRefresh = onRefreshSearch,
+                        onClearSearch = onClearSearch,
+                        onClearSearchHistory = onClearSearchHistory,
+                        onVideoClick = onVideoClick,
+                        onLoadMore = onLoadMoreSearch,
+                        modifier = Modifier.fillMaxSize().padding(paddingValues)
+                    )
+                }
 
-            HomeTab.Mine -> {
-                MinePage(
-                    state = state,
-                    onOpenHistory = onOpenHistory,
-                    onOpenFavorite = onOpenFavorite,
-                    onOpenDownloads = onOpenDownloads,
-                    onVideoClick = onVideoClick,
-                    onContinueWatchingClick = onContinueWatchingClick,
-                    onSortChange = onSortChange,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(paddingValues)
-                )
+                HomeTab.Mine -> {
+                    MinePage(
+                        state = state,
+                        onOpenHistory = onOpenHistory,
+                        onOpenFavorite = onOpenFavorite,
+                        onOpenDownloads = onOpenDownloads,
+                        onOpenCategoryEditor = onOpenCategoryEditor,
+                        modifier = Modifier.fillMaxSize().padding(paddingValues)
+                    )
+                }
             }
         }
     }

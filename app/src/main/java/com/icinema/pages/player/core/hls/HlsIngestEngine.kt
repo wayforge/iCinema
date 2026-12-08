@@ -185,6 +185,11 @@ class HlsIngestEngine @Inject constructor(
         if (media.isEmpty() && children.isNotEmpty()) {
             return hydratePlaylistTreeFromCache(selectMediaVariant(children), depth + 1)
         }
+        // Reuse stored fingerprints before readiness/freeze. Playback no longer starts
+        // an offline downloader to classify media cached under older ad rules.
+        media.forEach { segment ->
+            if (cache.isCached(segment.url)) classifyCachedSegment(playlistUrl, segment.url)
+        }
         return media.isNotEmpty()
     }
 

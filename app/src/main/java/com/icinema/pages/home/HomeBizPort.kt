@@ -14,10 +14,8 @@ interface HomeBizPort {
     suspend fun searchVideos(keyword: String, page: Int): Result<List<Video>>
     suspend fun loadContinueWatching(limit: Int = 10): Result<List<WatchHistoryItem>>
     suspend fun loadSearchHistory(limit: Int = 20): Result<List<String>>
-    suspend fun loadHotKeywords(): Result<List<String>>
     suspend fun saveSearchKeyword(keyword: String): Result<Unit>
     suspend fun clearSearchHistory(): Result<Unit>
-    suspend fun loadRecommendations(limit: Int = 10): Result<List<Video>>
 }
 
 class RepositoryHomeBizPort @Inject constructor(
@@ -47,10 +45,6 @@ class RepositoryHomeBizPort @Inject constructor(
         return repository.getSearchHistory(limit)
     }
 
-    override suspend fun loadHotKeywords(): Result<List<String>> {
-        return repository.getHotKeywords()
-    }
-
     override suspend fun saveSearchKeyword(keyword: String): Result<Unit> {
         return repository.saveSearchKeyword(keyword)
     }
@@ -59,9 +53,6 @@ class RepositoryHomeBizPort @Inject constructor(
         return repository.clearSearchHistory()
     }
 
-    override suspend fun loadRecommendations(limit: Int): Result<List<Video>> {
-        return repository.getRecommendedVideos(limit)
-    }
 }
 
 class FakeHomeBizPort(
@@ -92,11 +83,6 @@ class FakeHomeBizPort(
         return Result.success(listOf("复仇者", "三体", "盗梦空间"))
     }
 
-    override suspend fun loadHotKeywords(): Result<List<String>> {
-        delay(delayMs)
-        return Result.success(listOf("动作", "悬疑", "科幻"))
-    }
-
     override suspend fun saveSearchKeyword(keyword: String): Result<Unit> {
         delay(delayMs)
         return Result.success(Unit)
@@ -105,12 +91,6 @@ class FakeHomeBizPort(
     override suspend fun clearSearchHistory(): Result<Unit> {
         delay(delayMs)
         return Result.success(Unit)
-    }
-
-    override suspend fun loadRecommendations(limit: Int): Result<List<Video>> {
-        delay(delayMs)
-        return sampleResult(page = 1, categoryId = null, keyword = null)
-            .map { it.take(limit) }
     }
 
     private fun sampleResult(page: Int, categoryId: Int?, keyword: String?): Result<List<Video>> {

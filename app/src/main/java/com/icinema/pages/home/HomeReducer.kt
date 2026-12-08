@@ -77,13 +77,14 @@ class HomeReducer @Inject constructor() {
             }
 
             is HomeContract.Mutation.SearchLoadStarted -> {
+                val sameQuery = mutation.query == current.searchState.query
                 current.copy(
                     searchState = current.searchState.copy(
-                        input = mutation.query,
                         query = mutation.query,
                         isSearching = true,
                         hasSearched = mutation.query.isNotBlank(),
                         results = current.searchState.results.copy(
+                            videos = if (sameQuery) current.searchState.results.videos else emptyList(),
                             isLoading = mutation.page == 1 && !mutation.isRefresh,
                             isBackgroundLoading = false,
                             isRefreshing = mutation.isRefresh,
@@ -97,6 +98,7 @@ class HomeReducer @Inject constructor() {
             }
 
             is HomeContract.Mutation.SearchLoadSucceeded -> {
+                if (mutation.query != current.searchState.query) return current
                 val mergedVideos = if (mutation.page > 1) {
                     val existingIds = current.searchState.results.videos.map { it.id }.toSet()
                     current.searchState.results.videos + mutation.videos.filter { it.id !in existingIds }
@@ -105,7 +107,6 @@ class HomeReducer @Inject constructor() {
                 }
                 current.copy(
                     searchState = current.searchState.copy(
-                        input = mutation.query,
                         query = mutation.query,
                         isSearching = false,
                         hasSearched = mutation.query.isNotBlank(),
@@ -124,6 +125,7 @@ class HomeReducer @Inject constructor() {
             }
 
             is HomeContract.Mutation.SearchLoadFailed -> {
+                if (mutation.query != current.searchState.query) return current
                 current.copy(
                     searchState = current.searchState.copy(
                         isSearching = false,
@@ -178,24 +180,14 @@ class HomeReducer @Inject constructor() {
 
             is HomeContract.Mutation.ContinueWatchingLoaded -> {
                 current.copy(
-                    continueWatching = mutation.items,
-                    historyCount = mutation.items.size
+                    continueWatching = mutation.items
                 )
             }
 
             is HomeContract.Mutation.SearchSuggestionsLoaded -> {
                 current.copy(
-                    searchHistory = mutation.history,
-                    hotKeywords = mutation.hotKeywords
+                    searchHistory = mutation.history
                 )
-            }
-
-            is HomeContract.Mutation.RecommendationsLoaded -> {
-                current.copy(recommendedVideos = mutation.videos)
-            }
-
-            is HomeContract.Mutation.SortChanged -> {
-                current.copy(sortMode = mutation.sortMode)
             }
 
             is HomeContract.Mutation.DownloadStatusChanged -> {

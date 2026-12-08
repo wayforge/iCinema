@@ -2,6 +2,8 @@ package com.icinema.di
 
 import com.google.gson.Gson
 import com.icinema.data.api.CmsApiService
+import com.icinema.data.network.ResourceDomainInterceptor
+import com.icinema.data.network.ResourceUrlResolver
 import com.icinema.data.repository.CmsRepositoryImpl
 import com.icinema.data.repository.ICmsRepository
 import dagger.Module
@@ -9,7 +11,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
+import android.util.Log
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import java.util.concurrent.TimeUnit
@@ -23,7 +25,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 @InstallIn(SingletonComponent::class)
 object ICinemaModule {
 
-    private const val BASE_URL = "https://caiji.dyttzyapi.com/"
+    private const val BASE_URL = "https://api.dyttcj.com/"
 
     @Provides
     @Singleton
@@ -46,12 +48,13 @@ object ICinemaModule {
 
     @Provides
     @Singleton
-    fun provideOkHttpClient(): OkHttpClient {
+    fun provideOkHttpClient(resourceUrlResolver: ResourceUrlResolver): OkHttpClient {
         return OkHttpClient.Builder()
-            // NEVER log BODY for media — TS/m3u8 bodies cause GC thrash and ANRs during HLS prefetch.
+            // Migrate only outbound requests, keeping stored URLs and HLS cache keys intact.
+            // Host-only diagnostics avoid logging signed queries or large media bodies.
             .addInterceptor(
-                HttpLoggingInterceptor().apply {
-                    level = HttpLoggingInterceptor.Level.BASIC
+                ResourceDomainInterceptor(resourceUrlResolver) { message ->
+                    Log.d("iCinemaNetwork", message)
                 }
             )
             .connectTimeout(30, TimeUnit.SECONDS)

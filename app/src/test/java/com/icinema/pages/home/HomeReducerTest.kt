@@ -187,4 +187,71 @@ class HomeReducerTest {
             total = null
         )
     }
+
+    @Test
+    fun newSearchDoesNotDisplayPreviousQueryResults() {
+        val current = HomeContract.UiState(searchState = HomeContract.SearchSectionState(
+            input = "old", query = "old", hasSearched = true,
+            results = HomeContract.VideoSectionState(videos = listOf(sampleVideo(1)))
+        ))
+        val next = reducer.reduce(current, HomeContract.Mutation.SearchLoadStarted(1, "new"))
+        assertTrue(next.searchState.results.videos.isEmpty())
+    }
+
+    @Test
+    fun lateSearchResponseCannotReplaceCurrentQuery() {
+        val current = HomeContract.UiState(searchState = HomeContract.SearchSectionState(
+            input = "new", query = "new", isSearching = true
+        ))
+        val next = reducer.reduce(current,
+            HomeContract.Mutation.SearchLoadSucceeded(listOf(sampleVideo(1)), 1, "old"))
+        assertEquals(current, next)
+    }
+
+    @Test
+    fun clearedSearchCannotBeRestoredByLateResponse() {
+        val next = reducer.reduce(HomeContract.UiState(),
+            HomeContract.Mutation.SearchLoadSucceeded(listOf(sampleVideo(1)), 1, "old"))
+        assertEquals(HomeContract.SearchSectionState(), next.searchState)
+    }
+
+    @Test
+    fun searchResponsePreservesInputBeingEdited() {
+        val current = HomeContract.UiState(searchState = HomeContract.SearchSectionState(
+            input = "next draft", query = "submitted", isSearching = true
+        ))
+        val next = reducer.reduce(current,
+            HomeContract.Mutation.SearchLoadSucceeded(listOf(sampleVideo(1)), 1, "submitted"))
+        assertEquals("next draft", next.searchState.input)
+        assertEquals(listOf(1L), next.searchState.results.videos.map { it.id })
+    }
+
+    @Test
+    fun paginationPreservesTheNextSearchDraft() {
+        val current = HomeContract.UiState(searchState = HomeContract.SearchSectionState(
+            input = "next draft", query = "submitted", hasSearched = true
+        ))
+        val next = reducer.reduce(current, HomeContract.Mutation.SearchLoadStarted(2, "submitted"))
+        assertEquals("next draft", next.searchState.input)
+        assertTrue(next.searchState.results.isLoadingMore)
+    }
+
+    @Test
+    fun refreshPreservesTheNextSearchDraft() {
+        val current = HomeContract.UiState(searchState = HomeContract.SearchSectionState(
+            input = "next draft", query = "submitted", hasSearched = true
+        ))
+        val next = reducer.reduce(current, HomeContract.Mutation.SearchLoadStarted(1, "submitted", true))
+        assertEquals("next draft", next.searchState.input)
+        assertTrue(next.searchState.results.isRefreshing)
+    }
+
+    @Test
+    fun lateSearchFailureCannotStopCurrentSearch() {
+        val current = HomeContract.UiState(searchState = HomeContract.SearchSectionState(
+            input = "new", query = "new", isSearching = true
+        ))
+        val next = reducer.reduce(current, HomeContract.Mutation.SearchLoadFailed("offline", "old"))
+        assertEquals(current, next)
+    }
 }

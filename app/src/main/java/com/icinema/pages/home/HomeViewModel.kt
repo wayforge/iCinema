@@ -9,6 +9,8 @@ import com.icinema.pages.download.EpisodeDownloadManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,13 +31,13 @@ class HomeViewModel @Inject constructor(
 
     private val _uiEffect = Channel<HomeContract.UiEffect>()
     val uiEffect: Flow<HomeContract.UiEffect> = _uiEffect.receiveAsFlow()
+    private var searchJob: Job? = null
 
     init {
         loadCategories()
         handleIntent(HomeContract.UiIntent.LoadDiscoverVideos())
         handleIntent(HomeContract.UiIntent.LoadContinueWatching)
         handleIntent(HomeContract.UiIntent.LoadSearchSuggestions)
-        handleIntent(HomeContract.UiIntent.LoadRecommendations)
         observeDownloadStatus()
     }
 
@@ -80,7 +82,6 @@ class HomeViewModel @Inject constructor(
 
     fun refreshPlaybackDrivenSections() {
         handleIntent(HomeContract.UiIntent.LoadContinueWatching)
-        handleIntent(HomeContract.UiIntent.LoadRecommendations)
     }
 
     private fun applyCategoryVisibility(categories: List<Category>) {
@@ -145,7 +146,8 @@ class HomeViewModel @Inject constructor(
         page: Int = 1,
         isRefresh: Boolean = false
     ) {
-        viewModelScope.launch {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
             val normalized = keyword.trim()
             commit(
                 HomeContract.Mutation.SearchLoadStarted(
@@ -161,6 +163,7 @@ class HomeViewModel @Inject constructor(
 
             bizPort.searchVideos(normalized, page = page)
                 .onSuccess { videos ->
+                    if (!isActive) return@launch
                     commit(
                         HomeContract.Mutation.SearchLoadSucceeded(
                             videos = videos,
@@ -173,8 +176,9 @@ class HomeViewModel @Inject constructor(
                     }
                 }
                 .onFailure { exception ->
+                    if (!isActive) return@launch
                     val message = exception.message ?: "搜索失败"
-                    commit(HomeContract.Mutation.SearchLoadFailed(message))
+                    commit(HomeContract.Mutation.SearchLoadFailed(message, normalized))
                     emitEffect(HomeContract.UiEffect.ShowError(message))
                 }
         }
@@ -200,8 +204,6 @@ class HomeViewModel @Inject constructor(
             HomeContract.UiIntent.LoadSearchSuggestions -> loadSearchSuggestions()
             is HomeContract.UiIntent.QuickSearch -> search(intent.keyword)
             HomeContract.UiIntent.ClearSearchHistory -> clearSearchHistory()
-            HomeContract.UiIntent.LoadRecommendations -> loadRecommendations()
-            is HomeContract.UiIntent.ChangeSort -> changeSort(intent.sortMode)
             is HomeContract.UiIntent.OpenVideoDetail -> openVideoDetail(intent.videoId)
             is HomeContract.UiIntent.OpenContinueWatching -> openContinueWatching(
                 videoId = intent.videoId,
@@ -269,6 +271,7 @@ class HomeViewModel @Inject constructor(
             clearSearch()
             return
         }
+        updateSearchInput(keyword.trim())
         searchVideos(keyword = keyword, page = 1)
     }
 
@@ -297,6 +300,7 @@ class HomeViewModel @Inject constructor(
     }
 
     private fun clearSearch() {
+        searchJob?.cancel()
         commit(HomeContract.Mutation.SearchCleared)
         loadSearchSuggestions()
     }
@@ -316,8 +320,7 @@ class HomeViewModel @Inject constructor(
     private fun loadSearchSuggestions() {
         viewModelScope.launch {
             val history = bizPort.loadSearchHistory(limit = 20).getOrDefault(emptyList())
-            val hotKeywords = bizPort.loadHotKeywords().getOrDefault(emptyList())
-            commit(HomeContract.Mutation.SearchSuggestionsLoaded(history, hotKeywords))
+            commit(HomeContract.Mutation.SearchSuggestionsLoaded(history))
         }
     }
 
@@ -326,20 +329,6 @@ class HomeViewModel @Inject constructor(
             bizPort.clearSearchHistory()
             loadSearchSuggestions()
         }
-    }
-
-    private fun loadRecommendations() {
-        viewModelScope.launch {
-            val recommended = bizPort.loadRecommendations(limit = 10).getOrDefault(emptyList())
-            val sorted = applySort(recommended, _uiState.value.sortMode)
-            commit(HomeContract.Mutation.RecommendationsLoaded(sorted))
-        }
-    }
-
-    private fun changeSort(sortMode: HomeContract.SortMode) {
-        commit(HomeContract.Mutation.SortChanged(sortMode))
-        val sorted = applySort(_uiState.value.recommendedVideos, sortMode)
-        commit(HomeContract.Mutation.RecommendationsLoaded(sorted))
     }
 
     private fun openVideoDetail(videoId: Long) {
@@ -354,19 +343,6 @@ class HomeViewModel @Inject constructor(
                 episodeIndex = episodeIndex
             )
         )
-    }
-
-    private fun applySort(videos: List<com.icinema.domain.model.Video>, sortMode: HomeContract.SortMode): List<com.icinema.domain.model.Video> {
-        return when (sortMode) {
-            HomeContract.SortMode.Latest -> videos.sortedWith(
-                compareByDescending<com.icinema.domain.model.Video> { it.id }
-                    .thenBy { it.name }
-            )
-            HomeContract.SortMode.Name -> videos.sortedWith(
-                compareBy<com.icinema.domain.model.Video> { it.name.lowercase() }
-                    .thenByDescending { it.id }
-            )
-        }
     }
 
     private fun commit(mutation: HomeContract.Mutation) {

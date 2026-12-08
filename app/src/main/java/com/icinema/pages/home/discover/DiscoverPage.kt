@@ -5,7 +5,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.ExperimentalMaterialApi
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -23,12 +28,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 @Composable
 internal fun DiscoverPage(
     state: HomeContract.UiState,
-    snackbarHostState: SnackbarHostState,
     onRetry: (Int?) -> Unit,
     onVideoClick: (Long) -> Unit,
     onRefresh: (Int?) -> Unit,
     onCategorySelected: (Int?) -> Unit,
     onLoadMore: (Int?) -> Unit,
+    onContinueWatchingClick: (Long, String, Int) -> Unit,
+    onOpenHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val categoryPages = remember(state.visibleCategories) {
@@ -82,7 +88,6 @@ internal fun DiscoverPage(
                 isLoadingMore = discoverState.isLoadingMore,
                 error = discoverState.error,
                 hasMorePages = discoverState.hasMorePages,
-                snackbarHostState = snackbarHostState,
                 onRetry = { onRetry(categoryId) },
                 onRefresh = { onRefresh(categoryId) },
                 onVideoClick = onVideoClick,
@@ -94,7 +99,24 @@ internal fun DiscoverPage(
                     )
                 },
                 modifier = Modifier.fillMaxSize(),
-                enablePullRefresh = true
+                enablePullRefresh = true,
+                header = {
+                    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                        if (categoryId == null && state.continueWatching.isNotEmpty()) {
+                            ResumeWatchingSection(
+                                items = state.continueWatching,
+                                onContinueWatchingClick = onContinueWatchingClick,
+                                onOpenHistory = onOpenHistory
+                            )
+                        }
+                        Text(
+                            if (categoryId == null) "最近更新" else categoryPages[page]?.name.orEmpty(),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
             )
         }
     }

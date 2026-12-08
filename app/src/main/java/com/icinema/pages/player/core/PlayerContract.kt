@@ -29,6 +29,7 @@ object PlayerContract {
         val selectedEpisodeIndex: Int = 0,
         val currentEpisode: PlayableEpisode? = null,
         val isLoading: Boolean = false,
+        val isPreparing: Boolean = false,
         val isBuffering: Boolean = false,
         val isPlaying: Boolean = false,
         val currentPositionMs: Long = 0,
@@ -96,6 +97,7 @@ object PlayerContract {
     }
 
     sealed interface Mutation {
+        data class PreparationChanged(val preparing: Boolean) : Mutation
         data class LoadStarted(
             val videoId: Long,
             val sourceKey: String?,

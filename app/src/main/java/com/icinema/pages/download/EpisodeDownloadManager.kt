@@ -58,35 +58,13 @@ class EpisodeDownloadManager @Inject constructor(
         _cacheBytes.value = cacheManager.cacheSizeBytes()
     }
 
-    /**
-     * Play/cast entry: always register a visible download task, resume if paused/failed,
-     * then caller can open HLS proxy against the same cache.
-     */
-    suspend fun ensureForPlayback(
-        videoId: Long,
-        videoName: String,
-        episodeTitle: String,
-        episodeIndex: Int,
-        sourceKey: String,
-        sourceUrl: String
-    ): Result<Long> = enqueue(
-        videoId = videoId,
-        videoName = videoName,
-        episodeTitle = episodeTitle,
-        episodeIndex = episodeIndex,
-        sourceKey = sourceKey,
-        sourceUrl = sourceUrl,
-        forPlayback = true
-    )
-
     suspend fun enqueue(
         videoId: Long,
         videoName: String,
         episodeTitle: String,
         episodeIndex: Int,
         sourceKey: String,
-        sourceUrl: String,
-        forPlayback: Boolean = false
+        sourceUrl: String
     ): Result<Long> {
         val url = sourceUrl.trim()
         if (url.isBlank() || !url.contains("m3u8", ignoreCase = true)) {
@@ -103,8 +81,7 @@ class EpisodeDownloadManager @Inject constructor(
                     }
                     DownloadTask.STATUS_COMPLETED -> {
                         // Incomplete complete edge-case or user wants fill — keep visible.
-                        if (existing.progress < 100 || forPlayback) {
-                            // Touch updatedAt so it rises in the list while playing.
+                        if (existing.progress < 100) {
                             patch(
                                 id = existing.id,
                                 progress = existing.progress.coerceAtLeast(0),
@@ -161,7 +138,7 @@ class EpisodeDownloadManager @Inject constructor(
                     )
                 )
                 ensureWorker()
-                Log.i(TAG, "task enqueued id=$id playback=$forPlayback url=${url.take(96)}")
+                Log.i(TAG, "task enqueued id=$id url=${url.take(96)}")
                 id
             }
         }
@@ -171,16 +148,6 @@ class EpisodeDownloadManager @Inject constructor(
         scope.launch {
             val task = dao.getById(taskId) ?: return@launch
             pauseTask(task, reason = "id")
-        }
-    }
-
-    /** Pause download tied to a play/cast source when player finishes or cast ends. */
-    fun pauseBySourceUrl(sourceUrl: String) {
-        val url = sourceUrl.trim()
-        if (url.isBlank()) return
-        scope.launch {
-            val task = dao.getBySourceUrl(url) ?: return@launch
-            pauseTask(task, reason = "sourceUrl")
         }
     }
 

@@ -36,8 +36,9 @@ class CategoryViewModel @Inject constructor(
     }
 
     private fun loadCategories() {
+        if (_uiState.value.isLoading) return
+        commit(CategoryContract.Mutation.LoadStarted(true))
         viewModelScope.launch {
-            commit(CategoryContract.Mutation.LoadStarted(true))
             bizPort.loadCategories()
                 .onSuccess { categories ->
                     val allIds = categories.map { it.id }.toSet()
@@ -61,14 +62,18 @@ class CategoryViewModel @Inject constructor(
     }
 
     private fun toggleCategory(categoryId: Int) {
-        val current = _uiState.value.editingCategoryIds
+        val state = _uiState.value
+        if (!state.canEdit || state.categories.none { it.id == categoryId }) return
+        val current = state.editingCategoryIds
         val next = if (categoryId in current) current - categoryId else current + categoryId
         commit(CategoryContract.Mutation.CategoryToggled(next))
     }
 
     private fun toggleSelectAll() {
-        val allIds = _uiState.value.categories.map { it.id }.toSet()
-        val current = _uiState.value.editingCategoryIds
+        val state = _uiState.value
+        if (!state.canEdit) return
+        val allIds = state.categories.map { it.id }.toSet()
+        val current = state.editingCategoryIds
         val next = if (current.size == allIds.size && allIds.isNotEmpty()) {
             emptySet()
         } else {
@@ -79,6 +84,7 @@ class CategoryViewModel @Inject constructor(
 
     private fun saveAndExit() {
         val state = _uiState.value
+        if (!state.canEdit) return
         val allIds = state.categories.map { it.id }.toSet()
         val previous = selectionStore.loadSelectedCategoryIds()
         val resolved = selectionStore.resolveVisibleCategoryIds(state.editingCategoryIds, allIds)

@@ -18,7 +18,4 @@ class PlayerPreloadCoordinator @Inject constructor(
         // Reserved for keyed preload eviction; do not cancel active episode ingest here.
     }
 
-    fun release() {
-        hlsPlaybackGateway.cancelEpisodeIngest()
-    }
 }

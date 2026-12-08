@@ -23,7 +23,6 @@ import com.icinema.pages.download.DownloadActivity
 import com.icinema.pages.favorite.FavoriteActivity
 import com.icinema.pages.history.HistoryActivity
 import com.icinema.pages.player.PlayerActivity
-import com.icinema.pages.player.adfilter.HlsAdFilterActivity
 import com.icinema.ui.theme.enableICinemaEdgeToEdge
 import com.icinema.ui.theme.iCinemaTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -131,9 +130,6 @@ class HomeActivity : ComponentActivity() {
                             },
                             onOpenDownloads = {
                                 DownloadActivity.start(this@HomeActivity)
-                            },
-                            onOpenAdFilter = {
-                                HlsAdFilterActivity.start(this@HomeActivity)
                             }
                         )
 

@@ -122,11 +122,23 @@ internal fun PlayerSurfaceSection(
             modifier = Modifier.fillMaxSize()
         )
 
-        if (chrome.isBuffering) {
-            CircularProgressIndicator(
+        if (chrome.isLoading || chrome.isPreparing || chrome.isBuffering) {
+            Column(
                 modifier = Modifier.align(Alignment.Center),
-                color = Color.White
-            )
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CircularProgressIndicator(color = Color.White)
+                Text(
+                    text = when {
+                        chrome.isLoading -> "正在加载影片"
+                        chrome.isPreparing -> "正在准备播放"
+                        else -> "正在缓冲"
+                    },
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
         }
 
         // Full-screen scrim under chrome: tap toggles; horizontal drag seeks.
@@ -452,13 +464,6 @@ private fun PlayerTopBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            IconButton(onClick = { onIntent(PlayerContract.UiIntent.MarkCurrentSegmentAsAd) }) {
-                Icon(
-                    imageVector = Icons.Filled.Report,
-                    contentDescription = "标记广告",
-                    tint = Color.White
-                )
-            }
             IconButton(
                 onClick = { onIntent(PlayerContract.UiIntent.OpenCastFlow) },
                 enabled = canCast || isCasting

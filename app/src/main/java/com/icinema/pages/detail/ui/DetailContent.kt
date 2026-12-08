@@ -2,6 +2,7 @@ package com.icinema.pages.detail.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -38,6 +39,7 @@ import com.icinema.pages.detail.DetailContract
 import com.icinema.pages.detail.preview.detailPreviewState
 import com.icinema.pages.widgets.ErrorScreen
 import com.icinema.pages.widgets.LoadingScreen
+import com.icinema.pages.widgets.LibraryTopBar
 import com.icinema.ui.theme.iCinemaTheme
 import kotlinx.coroutines.launch
 
@@ -55,19 +57,9 @@ fun DetailContent(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = state.video?.name ?: "视频详情",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBackClick) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
+            LibraryTopBar(
+                title = "影片详情",
+                onBack = onBackClick,
                 actions = {
                     if (state.video != null) {
                         IconButton(
@@ -88,30 +80,27 @@ fun DetailContent(
                             )
                         }
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
+                }
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = MaterialTheme.colorScheme.background
     ) { paddingValues ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
             when {
                 state.isLoading -> {
-                    LoadingScreen(modifier = Modifier.fillMaxSize())
+                    LoadingScreen(modifier = Modifier.weight(1f))
                 }
 
                 state.error != null -> {
                     ErrorScreen(
                         message = state.error,
                         onRetry = { onIntent(DetailContract.UiIntent.RetryLoad) },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.weight(1f)
                     )
                 }
 
@@ -126,7 +115,7 @@ fun DetailContent(
                             }
                         },
                         onOpenPlayer = onOpenPlayer,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.weight(1f)
                     )
                 }
 
@@ -134,7 +123,7 @@ fun DetailContent(
                     ErrorScreen(
                         message = "详情暂不可用",
                         onRetry = { onIntent(DetailContract.UiIntent.RetryLoad) },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
@@ -145,8 +134,6 @@ fun DetailContent(
                     onTogglePlayPause = { onIntent(DetailContract.UiIntent.ToggleCastPlayPause) },
                     onStopCasting = { onIntent(DetailContract.UiIntent.StopCasting) },
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
                         .padding(horizontal = 12.dp, vertical = 16.dp)
                 )
             }
@@ -178,43 +165,45 @@ private fun DetailSuccessContent(
     modifier: Modifier = Modifier
 ) {
     val video = state.video ?: return
-    val playGroups = video.playGroups.filter { it.second.isNotEmpty() }
-    val currentSource = state.selectedPlaySource ?: playGroups.firstOrNull()?.first
-    val currentEpisodes = playGroups.firstOrNull { it.first == currentSource }?.second.orEmpty()
-    val selectedEpisode = currentEpisodes.getOrNull(state.selectedEpisode)
+    val playSources = remember(video) { video.playSources }
+    val source = playSources.firstOrNull { it.key == state.selectedPlaySource } ?: playSources.firstOrNull()
+    val currentSource = source?.key
+    val currentEpisodes = source?.episodes.orEmpty()
+    val selectedEpisode = currentEpisodes.firstOrNull { it.index == state.selectedEpisode } ?: currentEpisodes.firstOrNull()
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .navigationBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(bottom = 112.dp)
+        contentPadding = PaddingValues(bottom = 32.dp)
     ) {
         item(key = "hero") {
             DetailHeroSection(
                 video = video,
-                playGroups = playGroups,
                 currentSource = currentSource,
                 selectedEpisode = selectedEpisode,
-                episodeCount = currentEpisodes.size,
-                onSelectPlaySource = { source ->
-                    onIntent(DetailContract.UiIntent.SelectPlaySource(source))
-                },
+                hasPlaybackHistory = state.hasPlaybackHistory,
                 onOpenCurrentEpisode = {
                     if (currentSource != null) {
-                        onOpenPlayer(currentSource, state.selectedEpisode)
+                        selectedEpisode?.let { onOpenPlayer(currentSource, it.index) }
                     }
                 },
-                modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp)
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
             )
         }
 
+        item(key = "description") {
+            DetailDescription(video, modifier = Modifier.padding(horizontal = 20.dp))
+        }
         item(key = "playback") {
             DetailPlaybackSection(
+                playSources = playSources,
+                onSelectPlaySource = { onIntent(DetailContract.UiIntent.SelectPlaySource(it)) },
                 currentSource = currentSource,
                 currentEpisodes = currentEpisodes,
                 selectedRange = state.selectedRange,
-                selectedEpisode = state.selectedEpisode,
+                selectedEpisode = selectedEpisode?.index ?: 0,
                 onSelectRange = { range ->
                     onIntent(DetailContract.UiIntent.SelectRange(range))
                 },
@@ -231,7 +220,7 @@ private fun DetailSuccessContent(
                 onDownloadEpisode = { episode ->
                     onIntent(DetailContract.UiIntent.DownloadEpisode(episode))
                 },
-                modifier = Modifier.padding(horizontal = 16.dp)
+                modifier = Modifier.padding(horizontal = 20.dp)
             )
         }
     }

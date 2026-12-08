@@ -7,25 +7,27 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -36,20 +38,23 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.icinema.domain.model.DownloadTask
 import com.icinema.pages.player.PlayerActivity
+import com.icinema.pages.widgets.LibraryEmptyState
+import com.icinema.pages.widgets.LibraryTopBar
 import com.icinema.ui.theme.enableICinemaEdgeToEdge
 import com.icinema.ui.theme.iCinemaTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -57,7 +62,6 @@ import java.util.Locale
 
 @AndroidEntryPoint
 class DownloadActivity : ComponentActivity() {
-
     companion object {
         fun start(context: Context) {
             context.startActivity(Intent(context, DownloadActivity::class.java))
@@ -69,22 +73,12 @@ class DownloadActivity : ComponentActivity() {
         enableICinemaEdgeToEdge()
         setContent {
             iCinemaTheme {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .navigationBarsPadding(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     DownloadScreen(
                         viewModel = viewModel(),
                         onBack = { finish() },
                         onOpenPlayer = { videoId, sourceKey, episodeIndex ->
-                            PlayerActivity.start(
-                                context = this,
-                                videoId = videoId,
-                                sourceKey = sourceKey,
-                                episodeIndex = episodeIndex
-                            )
+                            PlayerActivity.start(this, videoId, sourceKey, episodeIndex)
                         }
                     )
                 }
@@ -93,7 +87,6 @@ class DownloadActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DownloadScreen(
     viewModel: DownloadViewModel,
@@ -102,292 +95,161 @@ private fun DownloadScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-
     LaunchedEffect(viewModel) {
         viewModel.uiEffect.collect { effect ->
             when (effect) {
-                is DownloadContract.UiEffect.ShowMessage -> {
-                    snackbarHostState.showSnackbar(effect.message)
-                }
-                is DownloadContract.UiEffect.OpenPlayer -> {
-                    onOpenPlayer(effect.videoId, effect.sourceKey, effect.episodeIndex)
-                }
+                is DownloadContract.UiEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
+                is DownloadContract.UiEffect.OpenPlayer -> onOpenPlayer(effect.videoId, effect.sourceKey, effect.episodeIndex)
             }
         }
     }
+    DownloadContent(state, onBack, viewModel::handleIntent, snackbarHostState)
+}
 
+@Composable
+internal fun DownloadContent(
+    state: DownloadContract.UiState,
+    onBack: () -> Unit,
+    onIntent: (DownloadContract.UiIntent) -> Unit,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() }
+) {
+    var showMenu by remember { mutableStateOf(false) }
+    var pendingDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
     if (state.confirmClear) {
         AlertDialog(
-            onDismissRequest = {
-                viewModel.handleIntent(DownloadContract.UiIntent.DismissClearAll)
-            },
-            title = { Text("清空下载与缓存") },
-            text = { Text("将删除全部下载任务，并清空本地 HLS 缓存文件。此操作不可恢复。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.handleIntent(DownloadContract.UiIntent.ConfirmClearAll)
-                    }
-                ) { Text("清空") }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.handleIntent(DownloadContract.UiIntent.DismissClearAll)
-                    }
-                ) { Text("取消") }
-            }
+            onDismissRequest = { onIntent(DownloadContract.UiIntent.DismissClearAll) },
+            title = { Text("清空下载与缓存？") },
+            text = { Text("将移除全部下载任务并删除本地缓存，之后需要重新下载。此操作不可恢复。") },
+            confirmButton = { TextButton(onClick = { onIntent(DownloadContract.UiIntent.ConfirmClearAll) }) { Text("清空") } },
+            dismissButton = { TextButton(onClick = { onIntent(DownloadContract.UiIntent.DismissClearAll) }) { Text("取消") } }
         )
     }
-
+    pendingDeleteId?.let { id ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteId = null },
+            title = { Text("移除下载任务？") },
+            text = { Text("将停止下载并移除此任务，已下载的缓存会保留。要释放空间，请使用「清空下载与缓存」。") },
+            confirmButton = {
+                TextButton(onClick = { pendingDeleteId = null; onIntent(DownloadContract.UiIntent.Delete(id)) }) { Text("移除") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDeleteId = null }) { Text("取消") } }
+        )
+    }
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("下载管理") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                actions = {
-                    TextButton(
-                        onClick = {
-                            viewModel.handleIntent(DownloadContract.UiIntent.RequestClearAll)
-                        }
-                    ) {
-                        Text("清空缓存")
-                    }
+            LibraryTopBar("下载管理", onBack) {
+                IconButton(onClick = { showMenu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "更多操作") }
+                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("清空下载与缓存") },
+                        onClick = { showMenu = false; onIntent(DownloadContract.UiIntent.RequestClearAll) }
+                    )
                 }
-            )
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            CacheSummaryCard(
-                bytes = state.cacheBytes,
-                taskCount = state.tasks.size,
-                adDetected = state.adDetectedTotal,
-                adRemoved = state.adRemovedTotal,
-                contentSegments = state.contentSegmentsTotal
-            )
-
-            when {
-                state.isLoading -> {
-                    BoxCenter { CircularProgressIndicator() }
-                }
-
-                state.tasks.isEmpty() -> {
-                    BoxCenter {
-                        Text(
-                            text = "暂无下载任务\n在详情页选集菜单中点「下载」",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                else -> {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(state.tasks, key = { it.id }) { task ->
-                            DownloadTaskCard(
-                                task = task,
-                                onPause = {
-                                    viewModel.handleIntent(DownloadContract.UiIntent.Pause(task.id))
-                                },
-                                onResume = {
-                                    viewModel.handleIntent(DownloadContract.UiIntent.Resume(task.id))
-                                },
-                                onPlay = {
-                                    viewModel.handleIntent(DownloadContract.UiIntent.Play(task.id))
-                                },
-                                onDelete = {
-                                    viewModel.handleIntent(DownloadContract.UiIntent.Delete(task.id))
-                                }
-                            )
-                        }
-                    }
-                }
+            item(key = "summary") { CacheSummaryCard(state.cacheBytes, state.tasks.size) }
+            if (state.isLoading) item(key = "loading") {
+                if (state.tasks.isEmpty()) CircularProgressIndicator(Modifier.padding(20.dp))
+                else LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            if (state.tasks.isEmpty() && !state.isLoading) item(key = "empty") {
+                LibraryEmptyState(
+                    icon = Icons.Outlined.Download,
+                    title = "还没有下载任务",
+                    subtitle = "在影片详情页打开剧集菜单，选择「下载」即可添加。",
+                    modifier = Modifier.fillParentMaxHeight(0.6f)
+                )
+            }
+            items(state.tasks, key = { it.id }) { task ->
+                DownloadTaskCard(
+                    task = task,
+                    onPause = { onIntent(DownloadContract.UiIntent.Pause(task.id)) },
+                    onResume = { onIntent(DownloadContract.UiIntent.Resume(task.id)) },
+                    onPlay = { onIntent(DownloadContract.UiIntent.Play(task.id)) },
+                    onDelete = { pendingDeleteId = task.id }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun CacheSummaryCard(
-    bytes: Long,
-    taskCount: Int,
-    adDetected: Int,
-    adRemoved: Int,
-    contentSegments: Int
-) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+private fun CacheSummaryCard(bytes: Long, taskCount: Int) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("已用空间 ${formatBytes(bytes)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("$taskCount 个下载任务", style = MaterialTheme.typography.bodyMedium)
             Text(
-                text = "本地缓存 ${formatBytes(bytes)}",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = "$taskCount 个下载任务 · 无自动容量上限，由本页清空",
+                "缓存无自动容量上限，可在右上角清空释放空间。",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = "广告识别 $adDetected 片 · 已去除 $adRemoved 片 · 正片保留约 $contentSegments 片",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                text = "可暂停/继续下载；有缓存即可播放（走本地 HLS 代理）。",
-                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DownloadTaskCard(
+internal fun DownloadTaskCard(
     task: DownloadTask,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onPlay: () -> Unit,
     onDelete: () -> Unit
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = listOf(task.videoName, task.episodeTitle)
-                    .filter { it.isNotBlank() }
-                    .joinToString(" · ")
-                    .ifBlank { "下载任务" },
+                listOf(task.videoName, task.episodeTitle).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "下载任务" },
                 style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = buildString {
-                    append(task.statusLabel)
-                    append(" · ")
-                    append("${task.progress}%")
-                    if (task.totalSegments > 0) {
-                        append(" · 处理 ${task.cachedSegments + task.adSegmentsDetected}/${task.totalSegments}")
-                    }
-                    if (task.sourceKey.isNotBlank()) {
-                        append(" · ${task.sourceKey}")
-                    }
-                },
-                style = MaterialTheme.typography.bodySmall,
+                "${task.statusLabel} · ${task.progress}%",
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (task.adSegmentsDetected > 0 || task.adSegmentsRemoved > 0 || task.contentSegments > 0) {
-                Text(
-                    text = "广告识别 ${task.adSegmentsDetected} · 已去除 ${task.adSegmentsRemoved} · 正片 ${task.contentSegments}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
+            if (task.status == DownloadTask.STATUS_RUNNING || task.status == DownloadTask.STATUS_QUEUED || task.status == DownloadTask.STATUS_PAUSED) {
+                LinearProgressIndicator(progress = { (task.progress / 100f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
             }
-            if (
-                task.status == DownloadTask.STATUS_RUNNING ||
-                task.status == DownloadTask.STATUS_QUEUED ||
-                task.status == DownloadTask.STATUS_PAUSED
-            ) {
-                LinearProgressIndicator(
-                    progress = { task.progress / 100f },
-                    modifier = Modifier.fillMaxWidth()
-                )
+            task.errorMessage?.takeIf { it.isNotBlank() }?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
-            task.errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
-                Text(
-                    text = err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (task.canPlay) {
-                    TextButton(onClick = onPlay) {
-                        Icon(
-                            Icons.Filled.PlayCircle,
-                            contentDescription = null,
-                            modifier = Modifier.padding(end = 4.dp)
-                        )
-                        Text("播放")
-                    }
+                if (task.canPlay) TextButton(onClick = onPlay) {
+                    Icon(Icons.Filled.PlayCircle, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
+                    Text("播放")
                 }
-                if (task.canPause) {
-                    TextButton(onClick = onPause) {
-                        Icon(
-                            Icons.Filled.Pause,
-                            contentDescription = null,
-                            modifier = Modifier.padding(end = 4.dp)
-                        )
-                        Text("暂停")
-                    }
+                if (task.canPause) TextButton(onClick = onPause) {
+                    Icon(Icons.Filled.Pause, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
+                    Text("暂停")
                 }
-                if (task.canResume) {
-                    TextButton(onClick = onResume) {
-                        Icon(
-                            if (task.status == DownloadTask.STATUS_PAUSED ||
-                                task.status == DownloadTask.STATUS_CANCELLED ||
-                                task.status == DownloadTask.STATUS_FAILED
-                            ) {
-                                Icons.Filled.Download
-                            } else {
-                                Icons.Filled.PlayArrow
-                            },
-                            contentDescription = null,
-                            modifier = Modifier.padding(end = 4.dp)
-                        )
-                        Text(
-                            when (task.status) {
-                                DownloadTask.STATUS_FAILED -> "重试"
-                                DownloadTask.STATUS_CANCELLED -> "继续"
-                                else -> "继续"
-                            }
-                        )
-                    }
+                if (task.canResume) TextButton(onClick = onResume) {
+                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
+                    Text(if (task.status == DownloadTask.STATUS_FAILED) "重试" else "继续")
                 }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Filled.Delete, contentDescription = "删除任务")
-                }
+                TextButton(onClick = onDelete) { Text("移除任务") }
             }
         }
-    }
-}
-
-@Composable
-private fun BoxCenter(content: @Composable () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 48.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        content()
     }
 }
 
@@ -397,6 +259,5 @@ private fun formatBytes(bytes: Long): String {
     if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb)
     val mb = kb / 1024.0
     if (mb < 1024) return String.format(Locale.US, "%.1f MB", mb)
-    val gb = mb / 1024.0
-    return String.format(Locale.US, "%.2f GB", gb)
+    return String.format(Locale.US, "%.2f GB", mb / 1024.0)
 }

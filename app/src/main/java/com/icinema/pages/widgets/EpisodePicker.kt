@@ -1,11 +1,12 @@
 package com.icinema.pages.widgets
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -49,6 +50,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 
 data class EpisodePickerItem(
     val index: Int,
@@ -85,44 +88,51 @@ fun EpisodePicker(
         if (bounds.isEmpty()) emptyList() else episodes.subList(bounds.first, bounds.last + 1)
     }
     val dense = remember(episodes) { isDenseEpisodeLayout(episodes.map { it.title }) }
-    val selectedInRange = selectedEpisode in bounds
+    val selectedInRange = rangeEpisodes.any { it.index == selectedEpisode }
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        if (totalRanges > 1) {
-            EpisodeRangeBar(
-                totalEpisodes = total,
-                rangeSize = rangeSize,
-                totalRanges = totalRanges,
-                selectedRange = clampedRange,
-                onSelectRange = onSelectRange
-            )
-        }
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        // A 56dp wide cell stays at least 48dp tall at the grid's 1.15 aspect ratio.
+        val accessibleDenseColumns = minOf(
+            denseColumns,
+            ((maxWidth + 6.dp) / (56.dp + 6.dp)).toInt().coerceAtLeast(1)
+        )
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (totalRanges > 1) {
+                EpisodeRangeBar(
+                    totalEpisodes = total,
+                    rangeSize = rangeSize,
+                    totalRanges = totalRanges,
+                    selectedRange = clampedRange,
+                    onSelectRange = onSelectRange
+                )
+            }
 
-        if (dense) {
-            DenseEpisodeGrid(
-                rangeEpisodes = rangeEpisodes,
-                selectedEpisode = if (selectedInRange) selectedEpisode else -1,
-                columns = denseColumns,
-                showCastActions = showCastActions,
-                onSelectEpisode = onSelectEpisode,
-                onCopyEpisodeLink = onCopyEpisodeLink,
-                onCastEpisode = onCastEpisode,
-                onDownloadEpisode = onDownloadEpisode
-            )
-        } else {
-            InfoEpisodeGrid(
-                rangeEpisodes = rangeEpisodes,
-                selectedEpisode = if (selectedInRange) selectedEpisode else -1,
-                columns = infoColumns,
-                showCastActions = showCastActions,
-                onSelectEpisode = onSelectEpisode,
-                onCopyEpisodeLink = onCopyEpisodeLink,
-                onCastEpisode = onCastEpisode,
-                onDownloadEpisode = onDownloadEpisode
-            )
+            if (dense) {
+                DenseEpisodeGrid(
+                    rangeEpisodes = rangeEpisodes,
+                    selectedEpisode = if (selectedInRange) selectedEpisode else -1,
+                    columns = accessibleDenseColumns,
+                    showCastActions = showCastActions,
+                    onSelectEpisode = onSelectEpisode,
+                    onCopyEpisodeLink = onCopyEpisodeLink,
+                    onCastEpisode = onCastEpisode,
+                    onDownloadEpisode = onDownloadEpisode
+                )
+            } else {
+                InfoEpisodeGrid(
+                    rangeEpisodes = rangeEpisodes,
+                    selectedEpisode = if (selectedInRange) selectedEpisode else -1,
+                    columns = infoColumns,
+                    showCastActions = showCastActions,
+                    onSelectEpisode = onSelectEpisode,
+                    onCopyEpisodeLink = onCopyEpisodeLink,
+                    onCastEpisode = onCastEpisode,
+                    onDownloadEpisode = onDownloadEpisode
+                )
+            }
         }
     }
 }
@@ -263,6 +273,7 @@ private fun DenseEpisodeCell(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1.15f)
+                .semantics { selected = isSelected }
                 .then(
                     if (enableLongPressMenu) {
                         Modifier.combinedClickable(
@@ -275,11 +286,12 @@ private fun DenseEpisodeCell(
                         Modifier.clickable(onClickLabel = "播放 $label", onClick = onClick)
                     }
                 ),
-            shape = RoundedCornerShape(8.dp),
+            shape = RoundedCornerShape(12.dp),
+            border = if (isSelected) BorderStroke(1.dp, scheme.primary) else null,
             color = if (isSelected) {
                 scheme.primary.copy(alpha = 0.16f)
             } else {
-                scheme.surfaceVariant.copy(alpha = 0.55f)
+                scheme.surfaceContainerLowest
             },
             contentColor = if (isSelected) {
                 scheme.primary
@@ -436,7 +448,7 @@ private fun DenseActionButton(
 ) {
     Surface(
         modifier = modifier
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clickable(onClickLabel = action.label, onClick = action.onClick),
         shape = RoundedCornerShape(9.dp),
         color = action.containerColor,
@@ -544,6 +556,7 @@ private fun InfoEpisodeCell(
 ) {
     Surface(
         modifier = modifier
+            .semantics { selected = isSelected }
             .then(
                 if (onCopyLink != null) {
                     Modifier.combinedClickable(
@@ -556,11 +569,12 @@ private fun InfoEpisodeCell(
                     Modifier.clickable(onClickLabel = "播放 $label", onClick = onPlayClick)
                 }
             ),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(12.dp),
+        border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
         color = if (isSelected) {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
         } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            MaterialTheme.colorScheme.surfaceContainerLowest
         },
         contentColor = if (isSelected) {
             MaterialTheme.colorScheme.primary
@@ -571,26 +585,18 @@ private fun InfoEpisodeCell(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(40.dp)
-                .padding(start = 8.dp, end = 4.dp),
+                .heightIn(min = 56.dp)
+                .padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
                 text = label,
                 modifier = Modifier
-                    .weight(1f)
-                    .basicMarquee(iterations = Int.MAX_VALUE),
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
+                    .weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
-            )
-            EpisodeIconAction(
-                contentDescription = "播放 $label",
-                onClick = onPlayClick,
-                enabled = true,
-                isSelected = isSelected,
-                icon = Icons.Filled.PlayArrow
             )
             if (onCastClick != null) {
                 EpisodeIconAction(
@@ -633,13 +639,13 @@ private fun EpisodeIconAction(
         imageVector = icon,
         contentDescription = contentDescription,
         modifier = modifier
-            .size(32.dp)
+            .size(48.dp)
             .clickable(
                 enabled = enabled,
                 onClickLabel = contentDescription,
                 onClick = onClick
             )
-            .padding(7.dp),
+            .padding(12.dp),
         tint = tint
     )
 }

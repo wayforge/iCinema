@@ -5,6 +5,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -14,7 +15,8 @@ import javax.inject.Singleton
 @UnstableApi
 @Singleton
 class PlaybackMediaSourceFactory @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    private val resourceDataSpecResolver: ResourceDataSpecResolver
 ) {
     fun createDataSourceFactory(): DataSource.Factory {
         val upstreamFactory = DefaultHttpDataSource.Factory()
@@ -22,7 +24,8 @@ class PlaybackMediaSourceFactory @Inject constructor(
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(30_000)
 
-        return DefaultDataSource.Factory(context, upstreamFactory)
+        val resolvingFactory = ResolvingDataSource.Factory(upstreamFactory, resourceDataSpecResolver)
+        return DefaultDataSource.Factory(context, resolvingFactory)
     }
 
     fun createMediaSourceFactory(): MediaSource.Factory {

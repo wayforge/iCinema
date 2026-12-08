@@ -11,9 +11,9 @@ import androidx.media3.common.Player as Media3Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.icinema.cast.CastController
 import com.icinema.cast.CastMedia
-import com.icinema.pages.download.EpisodeDownloadManager
 import com.icinema.pages.player.core.PlaybackMediaSourceFactory
 import com.icinema.pages.player.core.PlayerPreloadCoordinator
+import com.icinema.pages.player.core.PlaybackSessionCoordinator
 import com.icinema.pages.player.core.hls.HlsAdDetectedEvent
 import com.icinema.pages.player.core.hls.HlsPlaybackGateway
 import com.icinema.pages.player.core.hls.HlsProxyTarget
@@ -51,8 +51,8 @@ class PlayerViewModel @Inject constructor(
     private val reducer: PlayerReducer,
     private val playbackMediaSourceFactory: PlaybackMediaSourceFactory,
     private val preloadCoordinator: PlayerPreloadCoordinator,
+    private val playbackSessions: PlaybackSessionCoordinator,
     private val hlsPlaybackGateway: HlsPlaybackGateway,
-    private val downloadManager: EpisodeDownloadManager,
     private val castController: CastController
 ) : ViewModel() {
 
@@ -125,7 +125,7 @@ class PlayerViewModel @Inject constructor(
                 if (retriedPlaybackKey != playbackKey) {
                     retriedPlaybackKey = playbackKey
                     val source = state.playSources.firstOrNull { it.key == state.selectedSourceKey }
-                    val currentEpisode = source?.episodes?.getOrNull(state.selectedEpisodeIndex)
+                    val currentEpisode = source?.episodes?.firstOrNull { it.index == state.selectedEpisodeIndex }
                     if (source != null && currentEpisode != null) {
                         emitEffect(PlayerContract.UiEffect.ShowMessage("播放链路异常，正在重试当前剧集"))
                         val seekMs = player.currentPosition.coerceAtLeast(0L)
@@ -282,9 +282,8 @@ class PlayerViewModel @Inject constructor(
                         selectedSource.episodes.firstOrNull { it.isHls }
                             ?: selectedSource.episodes.first()
                     } else {
-                        selectedSource.episodes.getOrElse(
-                            requestedEpisodeIndex.coerceIn(0, selectedSource.episodes.lastIndex)
-                        ) { selectedSource.episodes.first() }
+                        selectedSource.episodes.firstOrNull { it.index == requestedEpisodeIndex }
+                            ?: selectedSource.episodes.first()
                     }
 
                     val resumePosition = withContext(Dispatchers.IO) {
@@ -318,9 +317,8 @@ class PlayerViewModel @Inject constructor(
     private fun selectSource(sourceKey: String) {
         val state = _uiState.value
         val source = state.playSources.firstOrNull { it.key == sourceKey } ?: return
-        val nextEpisode = source.episodes.getOrElse(
-            state.selectedEpisodeIndex.coerceIn(0, source.episodes.lastIndex)
-        ) { source.episodes.first() }
+        val nextEpisode = source.episodes.firstOrNull { it.index == state.selectedEpisodeIndex }
+            ?: source.episodes.first()
 
         viewModelScope.launch {
             val videoId = state.videoId ?: return@launch
@@ -336,7 +334,7 @@ class PlayerViewModel @Inject constructor(
                     sourceKey = source.key,
                     episodeIndex = nextEpisode.index,
                     currentEpisode = nextEpisode,
-                    canPlayNext = nextEpisode.index < source.episodes.lastIndex
+                    canPlayNext = source.episodes.any { it.index > nextEpisode.index }
                 )
             )
             commit(PlayerContract.Mutation.ResumePositionChanged(resumePosition))
@@ -353,7 +351,7 @@ class PlayerViewModel @Inject constructor(
     private fun selectEpisode(episodeIndex: Int) {
         val state = _uiState.value
         val source = state.playSources.firstOrNull { it.key == state.selectedSourceKey } ?: return
-        val episode = source.episodes.getOrNull(episodeIndex) ?: return
+        val episode = source.episodes.firstOrNull { it.index == episodeIndex } ?: return
 
         viewModelScope.launch {
             val videoId = state.videoId ?: return@launch
@@ -368,7 +366,7 @@ class PlayerViewModel @Inject constructor(
                 PlayerContract.Mutation.EpisodeSelected(
                     episodeIndex = episode.index,
                     currentEpisode = episode,
-                    canPlayNext = episode.index < source.episodes.lastIndex
+                    canPlayNext = source.episodes.any { it.index > episode.index }
                 )
             )
             commit(PlayerContract.Mutation.ResumePositionChanged(resumePosition))
@@ -385,13 +383,15 @@ class PlayerViewModel @Inject constructor(
     private fun playNext() {
         val state = _uiState.value
         val source = state.playSources.firstOrNull { it.key == state.selectedSourceKey } ?: return
-        val nextEpisode = source.episodes.getOrNull(state.selectedEpisodeIndex + 1) ?: return
+        val nextEpisode = source.episodes.firstOrNull { it.index > state.selectedEpisodeIndex } ?: return
         handleIntent(PlayerContract.UiIntent.SelectEpisode(nextEpisode.index))
     }
 
     private fun playPrevious() {
-        val previousIndex = (_uiState.value.selectedEpisodeIndex - 1).coerceAtLeast(0)
-        handleIntent(PlayerContract.UiIntent.SelectEpisode(previousIndex))
+        val state = _uiState.value
+        val source = state.playSources.firstOrNull { it.key == state.selectedSourceKey } ?: return
+        val previous = source.episodes.lastOrNull { it.index < state.selectedEpisodeIndex } ?: return
+        handleIntent(PlayerContract.UiIntent.SelectEpisode(previous.index))
     }
 
     private fun retry() {
@@ -484,23 +484,15 @@ class PlayerViewModel @Inject constructor(
         commit(PlayerContract.Mutation.ErrorChanged(null))
         val stateSnapshot = _uiState.value
         val videoId = stateSnapshot.videoId ?: 0L
-        val videoName = stateSnapshot.video?.name.orEmpty()
 
-        val prepareResult = withContext(Dispatchers.IO) {
-            // Play goes through download module first so the task is visible and cache is shared.
-            if (videoId != 0L) {
-                downloadManager.ensureForPlayback(
-                    videoId = videoId,
-                    videoName = videoName.ifBlank { "视频" },
-                    episodeTitle = episode.title.ifBlank { "第${episode.index + 1}集" },
-                    episodeIndex = episode.index,
-                    sourceKey = sourceKey,
-                    sourceUrl = episode.url
-                ).onFailure { error ->
-                    Log.w("iCinemaPlayer", "ensure download failed: ${error.message}")
-                }
+        commit(PlayerContract.Mutation.PreparationChanged(true))
+        val prepareResult = try {
+            withContext(Dispatchers.IO) {
+                playbackSessions.retain(this@PlayerViewModel, episode.url)
+                hlsPlaybackGateway.prepare(episode.url, HlsProxyTarget.Loopback)
             }
-            hlsPlaybackGateway.prepare(episode.url, HlsProxyTarget.Loopback)
+        } finally {
+            commit(PlayerContract.Mutation.PreparationChanged(false))
         }
         val playbackUrl = prepareResult.getOrElse { error ->
             val message = error.message ?: "片源准备失败"
@@ -539,7 +531,7 @@ class PlayerViewModel @Inject constructor(
 
     private fun schedulePreload(videoId: Long, sourceKey: String, currentEpisodeIndex: Int) {
         val source = _uiState.value.playSources.firstOrNull { it.key == sourceKey }
-        val nextEpisode = source?.episodes?.getOrNull(currentEpisodeIndex + 1)
+        val nextEpisode = source?.episodes?.firstOrNull { it.index > currentEpisodeIndex }
         preloadCoordinator.preload(videoId, sourceKey, nextEpisode)
     }
 
@@ -853,9 +845,8 @@ class PlayerViewModel @Inject constructor(
                 emitEffect(PlayerContract.UiEffect.ShowMessage("片源准备失败或暂不支持投屏"))
                 return@launch
             }
-            val result = withContext(Dispatchers.IO) {
-                castController.cast(deviceId, media)
-            }
+            val origin = _uiState.value.currentEpisode?.url ?: return@launch
+            val result = playbackSessions.cast(origin, deviceId, media)
             result.onSuccess {
                 withContext(Dispatchers.Main.immediate) {
                     player.pause()
@@ -930,17 +921,6 @@ class PlayerViewModel @Inject constructor(
         val episode = state.currentEpisode ?: return null
         if (!episode.isHls) return null
         val castUrl = withContext(Dispatchers.IO) {
-            val videoId = state.videoId ?: 0L
-            if (videoId != 0L) {
-                downloadManager.ensureForPlayback(
-                    videoId = videoId,
-                    videoName = state.video?.name.orEmpty().ifBlank { "视频" },
-                    episodeTitle = episode.title.ifBlank { "第${episode.index + 1}集" },
-                    episodeIndex = episode.index,
-                    sourceKey = state.selectedSourceKey.orEmpty(),
-                    sourceUrl = episode.url
-                )
-            }
             hlsPlaybackGateway.prepare(episode.url, HlsProxyTarget.Lan).getOrNull()?.playbackUrl
         } ?: return null
         return CastMedia(
@@ -1071,14 +1051,10 @@ class PlayerViewModel @Inject constructor(
     }
 
     override fun onCleared() {
-        // Player page finish: pause background download for current episode.
-        _uiState.value.currentEpisode?.url?.let { url ->
-            downloadManager.pauseBySourceUrl(url)
-        }
         stopProgressUpdates()
         stopCastProgressUpdates()
         castDiscoveryJob?.cancel()
-        preloadCoordinator.release()
+        playbackSessions.release(this)
         player.removeListener(playerListener)
         player.release()
         super.onCleared()
