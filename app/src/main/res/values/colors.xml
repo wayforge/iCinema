@@ -7,5 +7,7 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
-    <color name="app_window_background">#FF121212</color>
+    <color name="brand_primary">#FF006B57</color>
+    <color name="brand_fold">#FF0D4F3E</color>
+    <color name="app_window_background">#FFF7F8F5</color>
 </resources>

@@ -39,6 +39,8 @@ class CategoryReducer @Inject constructor() {
             is CategoryContract.Mutation.LoadFailed -> {
                 current.copy(isLoading = false, error = mutation.message)
             }
+
+            is CategoryContract.Mutation.NetworkChanged -> current.copy(isOffline = mutation.isOffline)
         }
     }
 }

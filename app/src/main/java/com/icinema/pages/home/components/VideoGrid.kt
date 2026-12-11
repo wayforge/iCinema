@@ -39,17 +39,19 @@ internal fun VideoGrid(
     isLoadingMore: Boolean,
     error: String?,
     hasMorePages: Boolean,
-    onRetry: () -> Unit,
+    onRetry: (() -> Unit)?,
     onRefresh: (() -> Unit)?,
     onVideoClick: (Long) -> Unit,
     onLoadMore: () -> Unit,
     emptyContent: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     enablePullRefresh: Boolean = false,
-    header: (@Composable () -> Unit)? = null
+    header: (@Composable () -> Unit)? = null,
+    showErrorInHeader: Boolean = false,
+    isOffline: Boolean = false
 ) {
     val gridState = rememberLazyGridState()
-    val pullRefreshState = if (enablePullRefresh && onRefresh != null) {
+    val pullRefreshState = if (!isOffline && enablePullRefresh && onRefresh != null) {
         rememberPullRefreshState(
             refreshing = isRefreshing,
             onRefresh = onRefresh
@@ -85,7 +87,7 @@ internal fun VideoGrid(
                     }
                 }
 
-                error != null && videos.isEmpty() -> {
+                error != null && videos.isEmpty() && !showErrorInHeader -> {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         SimpleErrorState(
                             message = error,
@@ -121,7 +123,7 @@ internal fun VideoGrid(
                         )
                     }
 
-                    if (error != null) {
+                    if (error != null && !showErrorInHeader) {
                         item(key = "retry", span = { GridItemSpan(maxLineSpan) }) {
                             SimpleErrorState(message = error, onRetry = onRetry)
                         }
@@ -150,7 +152,7 @@ internal fun VideoGrid(
                         }
                     }
 
-                    if (!isLoadingMore && videos.isNotEmpty() && !hasMorePages) {
+                    if (!isOffline && error == null && !isLoadingMore && videos.isNotEmpty() && !hasMorePages) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Column(
                                 modifier = Modifier
@@ -186,7 +188,7 @@ internal fun VideoGrid(
             )
         }
 
-        if (isBackgroundLoading && videos.isNotEmpty()) {
+        if (isBackgroundLoading) {
             LinearProgressIndicator(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -205,7 +207,8 @@ internal fun VideoGrid(
         isLoadingMore,
         isRefreshing,
         error,
-        hasMorePages
+        hasMorePages,
+        isOffline
     ) {
         snapshotFlow {
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
@@ -220,6 +223,7 @@ internal fun VideoGrid(
                 !isBackgroundLoading &&
                 !isLoadingMore &&
                 !isRefreshing &&
+                !isOffline &&
                 error == null &&
                 hasMorePages
             ) {

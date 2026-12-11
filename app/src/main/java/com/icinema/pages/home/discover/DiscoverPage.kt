@@ -80,6 +80,8 @@ internal fun DiscoverPage(
         ) { page ->
             val categoryId = categoryPages[page]?.id
             val discoverState = state.discoverStates[categoryId] ?: HomeContract.VideoSectionState()
+            val showSaved = discoverState.showingPreviousLatestVideos ||
+                (state.isOffline && discoverState.hasLatestResult)
             VideoGrid(
                 videos = discoverState.videos,
                 isLoading = discoverState.isLoading,
@@ -88,18 +90,20 @@ internal fun DiscoverPage(
                 isLoadingMore = discoverState.isLoadingMore,
                 error = discoverState.error,
                 hasMorePages = discoverState.hasMorePages,
-                onRetry = { onRetry(categoryId) },
+                onRetry = { onRetry(categoryId) }.takeUnless { state.isOffline },
                 onRefresh = { onRefresh(categoryId) },
                 onVideoClick = onVideoClick,
                 onLoadMore = { onLoadMore(categoryId) },
                 emptyContent = {
                     SimpleEmptyState(
-                        title = "暂无内容",
-                        subtitle = "试试切换分类或下拉刷新"
+                        title = if (state.isOffline && !discoverState.hasLatestResult) "还没有离线内容" else "暂无内容",
+                        subtitle = if (state.isOffline) "联网后会自动更新影片" else "试试切换分类或下拉刷新"
                     )
                 },
                 modifier = Modifier.fillMaxSize(),
                 enablePullRefresh = true,
+                showErrorInHeader = showSaved,
+                isOffline = state.isOffline,
                 header = {
                     Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
                         if (categoryId == null && state.continueWatching.isNotEmpty()) {
@@ -115,6 +119,13 @@ internal fun DiscoverPage(
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(top = 4.dp)
                         )
+                        if (showSaved) {
+                            Text(
+                                text = if (state.isOffline) "离线 · 显示上次内容" else "显示上次内容 · 暂未更新",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             )

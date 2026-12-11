@@ -24,7 +24,9 @@ data class PlayerChromeUi(
     val gestureSeekEnabled: Boolean = true,
     val castState: CastState = CastState(),
     val playerToast: String? = null,
-    val playerToastToken: Long = 0L
+    val playerToastToken: Long = 0L,
+    val isOffline: Boolean = false,
+    val downloadRepair: PlayerContract.DownloadRepair? = null
 )
 
 fun PlayerContract.UiState.toChromeUi(): PlayerChromeUi {
@@ -44,6 +46,8 @@ fun PlayerContract.UiState.toChromeUi(): PlayerChromeUi {
         gestureSeekEnabled = gestureSeekEnabled,
         castState = castState,
         playerToast = playerToast,
-        playerToastToken = playerToastToken
+        playerToastToken = playerToastToken,
+        isOffline = isOffline,
+        downloadRepair = downloadRepair
     )
 }

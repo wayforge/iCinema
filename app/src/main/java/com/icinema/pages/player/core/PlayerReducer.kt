@@ -15,6 +15,7 @@ class PlayerReducer @Inject constructor() {
                     isLoading = true,
                     isPreparing = false,
                     error = null,
+                    downloadRepair = null,
                     selectedSourceKey = mutation.sourceKey,
                     selectedEpisodeIndex = mutation.episodeIndex,
                     currentPositionMs = 0,
@@ -34,6 +35,7 @@ class PlayerReducer @Inject constructor() {
                     currentEpisode = mutation.currentEpisode,
                     isLoading = false,
                     error = null,
+                    downloadRepair = null,
                     canPlayNext = mutation.playSources
                         .firstOrNull { it.key == mutation.sourceKey }
                         ?.episodes
@@ -41,6 +43,8 @@ class PlayerReducer @Inject constructor() {
                     resumePositionMs = mutation.resumePositionMs
                 )
             }
+
+            is PlayerContract.Mutation.NetworkChanged -> current.copy(isOffline = mutation.isOffline)
 
             is PlayerContract.Mutation.LoadFailed -> {
                 current.copy(
@@ -114,6 +118,8 @@ class PlayerReducer @Inject constructor() {
                     errorDetail = mutation.detail
                 )
             }
+
+            is PlayerContract.Mutation.DownloadRepairChanged -> current.copy(downloadRepair = mutation.repair)
 
             is PlayerContract.Mutation.ResumePositionChanged -> {
                 current.copy(resumePositionMs = mutation.positionMs)

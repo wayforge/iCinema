@@ -25,5 +25,6 @@ data class PlaybackHistoryEntity(
     val positionMs: Long,
     val durationMs: Long,
     val updatedAt: Long,
-    val completed: Boolean = false
+    val completed: Boolean = false,
+    val originalPositionMs: Long? = null
 )

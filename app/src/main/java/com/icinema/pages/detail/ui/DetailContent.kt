@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,6 +39,7 @@ import com.icinema.cast.ui.CastMiniController
 import com.icinema.pages.detail.DetailContract
 import com.icinema.pages.detail.preview.detailPreviewState
 import com.icinema.pages.widgets.ErrorScreen
+import com.icinema.pages.widgets.LibraryEmptyState
 import com.icinema.pages.widgets.LoadingScreen
 import com.icinema.pages.widgets.LibraryTopBar
 import com.icinema.ui.theme.iCinemaTheme
@@ -96,15 +98,15 @@ fun DetailContent(
                     LoadingScreen(modifier = Modifier.weight(1f))
                 }
 
-                state.error != null -> {
-                    ErrorScreen(
-                        message = state.error,
-                        onRetry = { onIntent(DetailContract.UiIntent.RetryLoad) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
                 state.video != null -> {
+                    if (state.showingSavedDetails || state.isOffline) {
+                        Text(
+                            if (state.isOffline) "离线 · 显示上次详情，已缓存的剧集仍可播放" else "显示上次详情",
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     DetailSuccessContent(
                         state = state,
                         onIntent = onIntent,
@@ -119,9 +121,16 @@ fun DetailContent(
                     )
                 }
 
+                state.isOffline -> LibraryEmptyState(
+                    icon = Icons.Outlined.Info,
+                    title = "还没有保存这部影片的详情",
+                    subtitle = "联网后会自动加载影片详情。已下载的剧集可从下载管理播放。",
+                    modifier = Modifier.weight(1f)
+                )
+
                 else -> {
                     ErrorScreen(
-                        message = "详情暂不可用",
+                        message = state.error ?: "详情暂不可用",
                         onRetry = { onIntent(DetailContract.UiIntent.RetryLoad) },
                         modifier = Modifier.weight(1f)
                     )

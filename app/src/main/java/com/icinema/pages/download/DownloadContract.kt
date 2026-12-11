@@ -10,7 +10,8 @@ object DownloadContract {
         val confirmClear: Boolean = false,
         val adDetectedTotal: Int = 0,
         val adRemovedTotal: Int = 0,
-        val contentSegmentsTotal: Int = 0
+        val contentSegmentsTotal: Int = 0,
+        val isOffline: Boolean = false
     )
 
     sealed interface UiIntent {
@@ -27,6 +28,7 @@ object DownloadContract {
     sealed interface UiEffect {
         data class ShowMessage(val message: String) : UiEffect
         data class OpenPlayer(
+            val taskId: Long,
             val videoId: Long,
             val sourceKey: String?,
             val episodeIndex: Int

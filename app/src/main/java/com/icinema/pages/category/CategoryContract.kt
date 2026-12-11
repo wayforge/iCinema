@@ -9,7 +9,8 @@ object CategoryContract {
         val isLoading: Boolean = false,
         val error: String? = null,
         val hasLoaded: Boolean = false,
-        val savedCategoryIds: Set<Int> = emptySet()
+        val savedCategoryIds: Set<Int> = emptySet(),
+        val isOffline: Boolean = false
     ) {
         val canEdit: Boolean get() = hasLoaded && !isLoading && error == null
         val isDirty: Boolean get() = editingCategoryIds != savedCategoryIds
@@ -36,5 +37,6 @@ object CategoryContract {
         ) : Mutation
         data class CategoryToggled(val categoryIds: Set<Int>) : Mutation
         data class LoadFailed(val message: String) : Mutation
+        data class NetworkChanged(val isOffline: Boolean) : Mutation
     }
 }

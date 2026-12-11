@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="brand_splash_logo_size">288dp</dimen>
+    <string name="brand_splash_ribbon_path" translatable="false">M122,31 H62 L22,71 V129 H82 L122,89 H63 V71 H103 Z</string>
+    <string name="brand_splash_fold_path" translatable="false">M63,89 H122 L82,129 H22 Z</string>
+    <string name="brand_splash_play_path" translatable="false">M92,63 L124,81 L92,99 Z</string>
+</resources>

@@ -2,6 +2,8 @@ package com.icinema.pages.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.icinema.data.local.RecentSearchVideoStore
+import com.icinema.data.network.NetworkStatus
 import com.icinema.domain.model.Category
 import com.icinema.domain.model.DownloadTask
 import com.icinema.pages.category.CategorySelectionStore
@@ -15,6 +17,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
@@ -23,10 +27,12 @@ class HomeViewModel @Inject constructor(
     private val bizPort: HomeBizPort,
     private val reducer: HomeReducer,
     private val categorySelectionStore: CategorySelectionStore,
-    private val downloadManager: EpisodeDownloadManager
+    private val downloadManager: EpisodeDownloadManager,
+    private val recentSearchVideoStore: RecentSearchVideoStore,
+    private val network: NetworkStatus
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(HomeContract.UiState())
+    private val _uiState = MutableStateFlow(HomeContract.UiState(isOffline = !network.online.value))
     val uiState: StateFlow<HomeContract.UiState> = _uiState.asStateFlow()
 
     private val _uiEffect = Channel<HomeContract.UiEffect>()
@@ -35,10 +41,27 @@ class HomeViewModel @Inject constructor(
 
     init {
         loadCategories()
-        handleIntent(HomeContract.UiIntent.LoadDiscoverVideos())
+        loadDiscoverVideos()
         handleIntent(HomeContract.UiIntent.LoadContinueWatching)
         handleIntent(HomeContract.UiIntent.LoadSearchSuggestions)
+        viewModelScope.launch {
+            recentSearchVideoStore.videos.collect { videos ->
+                commit(HomeContract.Mutation.RecentSearchVideosChanged(videos))
+            }
+        }
         observeDownloadStatus()
+        viewModelScope.launch {
+            network.online.collectLatest { online ->
+                val wasOffline = _uiState.value.isOffline
+                commit(HomeContract.Mutation.NetworkChanged(!online))
+                if (online && wasOffline) {
+                    loadCategories()
+                    uiState.first { !it.discoverState.isLoadingAnyPage && !it.searchState.results.isLoadingAnyPage }
+                    refreshDiscover()
+                    refreshSearch()
+                }
+            }
+        }
     }
 
     private fun observeDownloadStatus() {
@@ -70,9 +93,6 @@ class HomeViewModel @Inject constructor(
                     commit(HomeContract.Mutation.CategoriesLoaded(categories))
                     applyCategoryVisibility(categories)
                 }
-                .onFailure { exception ->
-                    emitEffect(HomeContract.UiEffect.ShowToast(exception.message ?: "分类加载失败"))
-                }
         }
     }
 
@@ -100,7 +120,7 @@ class HomeViewModel @Inject constructor(
         commit(HomeContract.Mutation.VisibleCategoriesUpdated(visible, resolved))
 
         if (currentSelected != null && currentSelected !in resolved) {
-            handleIntent(HomeContract.UiIntent.LoadDiscoverVideos(page = 1, categoryId = null))
+            loadDiscoverVideos()
         }
     }
 
@@ -110,6 +130,8 @@ class HomeViewModel @Inject constructor(
         isRefresh: Boolean = false
     ) {
         viewModelScope.launch {
+            val previous = _uiState.value.discoverStates[categoryId]
+            if (previous?.isLoadingAnyPage == true) return@launch
             commit(
                 HomeContract.Mutation.DiscoverLoadStarted(
                     page = page,
@@ -118,7 +140,19 @@ class HomeViewModel @Inject constructor(
                 )
             )
 
-            bizPort.loadVideos(page = page, categoryId = categoryId, keyword = null)
+            if (page == 1 && previous?.hasLatestResult != true) {
+                bizPort.loadCachedVideos(categoryId)?.let { videos ->
+                    commit(HomeContract.Mutation.LatestVideosRestored(videos, categoryId))
+                }
+            }
+
+            val result = network.requestWhileOnline { bizPort.loadVideos(page, categoryId, keyword = null) }
+            if (result == null) {
+                commit(HomeContract.Mutation.DiscoverLoadFailed("联网后会自动更新影片", categoryId, page))
+                return@launch
+            }
+
+            result
                 .onSuccess { videos ->
                     commit(
                         HomeContract.Mutation.DiscoverLoadSucceeded(
@@ -128,15 +162,14 @@ class HomeViewModel @Inject constructor(
                         )
                     )
                 }
-                .onFailure { exception ->
-                    val message = exception.message ?: "Unknown error"
+                .onFailure {
                     commit(
                         HomeContract.Mutation.DiscoverLoadFailed(
-                            message = message,
-                            categoryId = categoryId
+                            message = "暂时没有获取到影片",
+                            categoryId = categoryId,
+                            page = page
                         )
                     )
-                    emitEffect(HomeContract.UiEffect.ShowError(message))
                 }
         }
     }
@@ -149,6 +182,7 @@ class HomeViewModel @Inject constructor(
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             val normalized = keyword.trim()
+            val before = _uiState.value.searchState
             commit(
                 HomeContract.Mutation.SearchLoadStarted(
                     page = page,
@@ -159,9 +193,21 @@ class HomeViewModel @Inject constructor(
 
             if (page == 1 && !isRefresh) {
                 bizPort.saveSearchKeyword(normalized)
+                loadSearchSuggestions()
             }
 
-            bizPort.searchVideos(normalized, page = page)
+            if (page == 1 && (before.query != normalized || !before.results.hasLatestResult)) {
+                bizPort.loadCachedSearch(normalized)?.let { videos ->
+                    commit(HomeContract.Mutation.SearchResultsRestored(videos, normalized))
+                }
+            }
+            val result = network.requestWhileOnline { bizPort.searchVideos(normalized, page = page) }
+            if (result == null) {
+                commit(HomeContract.Mutation.SearchLoadFailed("联网后会自动搜索，也可以查看搜索历史", normalized))
+                return@launch
+            }
+
+            result
                 .onSuccess { videos ->
                     if (!isActive) return@launch
                     commit(
@@ -175,11 +221,9 @@ class HomeViewModel @Inject constructor(
                         loadSearchSuggestions()
                     }
                 }
-                .onFailure { exception ->
+                .onFailure {
                     if (!isActive) return@launch
-                    val message = exception.message ?: "搜索失败"
-                    commit(HomeContract.Mutation.SearchLoadFailed(message, normalized))
-                    emitEffect(HomeContract.UiEffect.ShowError(message))
+                    commit(HomeContract.Mutation.SearchLoadFailed("暂时没有获取到搜索结果", normalized))
                 }
         }
     }
@@ -204,7 +248,7 @@ class HomeViewModel @Inject constructor(
             HomeContract.UiIntent.LoadSearchSuggestions -> loadSearchSuggestions()
             is HomeContract.UiIntent.QuickSearch -> search(intent.keyword)
             HomeContract.UiIntent.ClearSearchHistory -> clearSearchHistory()
-            is HomeContract.UiIntent.OpenVideoDetail -> openVideoDetail(intent.videoId)
+            HomeContract.UiIntent.ClearRecentSearchVideos -> recentSearchVideoStore.clear()
             is HomeContract.UiIntent.OpenContinueWatching -> openContinueWatching(
                 videoId = intent.videoId,
                 sourceKey = intent.sourceKey,
@@ -218,14 +262,10 @@ class HomeViewModel @Inject constructor(
     }
 
     private fun loadMoreDiscover(categoryId: Int? = _uiState.value.selectedCategoryId) {
+        if (!network.online.value || categoryId != _uiState.value.selectedCategoryId) return
         val currentState = _uiState.value.discoverStates[categoryId]
             ?: HomeContract.VideoSectionState()
-        if (!currentState.isLoading &&
-            !currentState.isBackgroundLoading &&
-            !currentState.isRefreshing &&
-            !currentState.isLoadingMore &&
-            currentState.hasMorePages
-        ) {
+        if (!currentState.isLoadingAnyPage && currentState.hasMorePages) {
             handleIntent(
                 HomeContract.UiIntent.LoadDiscoverVideos(
                     page = currentState.currentPage + 1,
@@ -238,13 +278,7 @@ class HomeViewModel @Inject constructor(
     private fun refreshDiscover(categoryId: Int? = _uiState.value.selectedCategoryId) {
         val currentState = _uiState.value.discoverStates[categoryId]
             ?: HomeContract.VideoSectionState()
-        if (currentState.isLoading ||
-            currentState.isBackgroundLoading ||
-            currentState.isRefreshing ||
-            currentState.isLoadingMore
-        ) {
-            return
-        }
+        if (currentState.isLoadingAnyPage) return
 
         handleIntent(
             HomeContract.UiIntent.LoadDiscoverVideos(
@@ -258,7 +292,7 @@ class HomeViewModel @Inject constructor(
     private fun selectCategory(categoryId: Int?) {
         if (_uiState.value.selectedCategoryId != categoryId) {
             val targetState = _uiState.value.discoverStates[categoryId]
-            if (targetState != null) {
+            if (targetState != null && (targetState.error == null || !network.online.value)) {
                 commit(HomeContract.Mutation.CategoryChanged(categoryId))
             } else {
                 handleIntent(HomeContract.UiIntent.LoadDiscoverVideos(page = 1, categoryId = categoryId))
@@ -276,10 +310,11 @@ class HomeViewModel @Inject constructor(
     }
 
     private fun loadMoreSearch() {
+        if (!network.online.value) return
         val currentState = _uiState.value.searchState
         val results = currentState.results
         if (currentState.query.isBlank()) return
-        if (!results.isLoading && !results.isLoadingMore && !results.isRefreshing && results.hasMorePages) {
+        if (!results.isLoadingAnyPage && results.hasMorePages) {
             searchVideos(keyword = currentState.query, page = results.currentPage + 1)
         }
     }
@@ -288,9 +323,7 @@ class HomeViewModel @Inject constructor(
         val currentState = _uiState.value.searchState
         val results = currentState.results
         if (currentState.query.isBlank()) return
-        if (results.isLoading || results.isRefreshing || results.isLoadingMore) {
-            return
-        }
+        if (results.isLoadingAnyPage) return
 
         searchVideos(
             keyword = currentState.query,
@@ -325,14 +358,17 @@ class HomeViewModel @Inject constructor(
     }
 
     private fun clearSearchHistory() {
+        searchJob?.cancel()
+        commit(HomeContract.Mutation.SearchCleared)
         viewModelScope.launch {
             bizPort.clearSearchHistory()
             loadSearchSuggestions()
         }
     }
 
-    private fun openVideoDetail(videoId: Long) {
-        emitEffect(HomeContract.UiEffect.OpenDetail(videoId))
+    fun recordOpenedSearchResult(videoId: Long) {
+        val video = _uiState.value.searchState.results.videos.find { it.id == videoId }
+        if (video != null) recentSearchVideoStore.record(video)
     }
 
     private fun openContinueWatching(videoId: Long, sourceKey: String, episodeIndex: Int) {

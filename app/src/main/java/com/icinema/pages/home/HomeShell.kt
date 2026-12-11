@@ -6,15 +6,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import com.icinema.pages.home.components.HomeBottomNavigation
 import com.icinema.pages.home.components.PageHeader
 import com.icinema.pages.home.discover.DiscoverPage
@@ -30,6 +37,7 @@ internal fun HomeShell(
     onRetryDiscover: (Int?) -> Unit,
     onRetrySearch: () -> Unit,
     onVideoClick: (Long) -> Unit,
+    onSearchResultClick: (Long) -> Unit,
     onRefreshDiscover: (Int?) -> Unit,
     onRefreshSearch: () -> Unit,
     onCategorySelected: (Int?) -> Unit,
@@ -38,6 +46,7 @@ internal fun HomeShell(
     onQuickSearch: (String) -> Unit,
     onClearSearch: () -> Unit,
     onClearSearchHistory: () -> Unit,
+    onClearRecentSearchVideos: () -> Unit,
     onOpenCategoryEditor: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenFavorite: () -> Unit,
@@ -48,18 +57,25 @@ internal fun HomeShell(
     modifier: Modifier = Modifier
 ) {
     val tabStateHolder = rememberSaveableStateHolder()
+    val searchFocusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    var focusSearchOnEntry by remember { mutableStateOf(false) }
+
     Scaffold(
         topBar = {
             PageHeader(
                 sectionTitle = if (selectedTab == HomeTab.Discover) "iCinema" else selectedTab.label,
                 actions = {
                     if (selectedTab == HomeTab.Discover) {
-                        TextButton(onClick = { onTabSelected(HomeTab.Search) }) {
+                        IconButton(onClick = {
+                            focusSearchOnEntry = true
+                            onTabSelected(HomeTab.Search)
+                        }) {
                             Icon(
                                 imageVector = Icons.Outlined.Search,
-                                contentDescription = null
+                                contentDescription = "搜索影片",
+                                tint = MaterialTheme.colorScheme.primary
                             )
-                            Text("搜索影片")
                         }
                     }
                 }
@@ -71,7 +87,10 @@ internal fun HomeShell(
         bottomBar = {
             HomeBottomNavigation(
                 selectedTab = selectedTab,
-                onTabSelected = onTabSelected
+                onTabSelected = { tab ->
+                    focusSearchOnEntry = false
+                    onTabSelected(tab)
+                }
             )
         },
         modifier = modifier
@@ -95,6 +114,7 @@ internal fun HomeShell(
                 HomeTab.Search -> {
                     SearchPage(
                         state = state,
+                        searchInputModifier = Modifier.focusRequester(searchFocusRequester),
                         onRetry = onRetrySearch,
                         onSearch = onSearch,
                         onSearchInputChange = onSearchInputChange,
@@ -102,10 +122,19 @@ internal fun HomeShell(
                         onRefresh = onRefreshSearch,
                         onClearSearch = onClearSearch,
                         onClearSearchHistory = onClearSearchHistory,
+                        onClearRecentSearchVideos = onClearRecentSearchVideos,
                         onVideoClick = onVideoClick,
+                        onSearchResultClick = onSearchResultClick,
                         onLoadMore = onLoadMoreSearch,
                         modifier = Modifier.fillMaxSize().padding(paddingValues)
                     )
+                    LaunchedEffect(focusSearchOnEntry) {
+                        if (focusSearchOnEntry) {
+                            focusSearchOnEntry = false
+                            searchFocusRequester.requestFocus()
+                            keyboard?.show()
+                        }
+                    }
                 }
 
                 HomeTab.Mine -> {

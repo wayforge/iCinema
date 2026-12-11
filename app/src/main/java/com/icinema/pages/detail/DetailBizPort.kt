@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 
 interface DetailBizPort {
     suspend fun loadVideo(videoId: Long): Result<Video>
+    suspend fun loadCachedVideo(videoId: Long): Video? = null
     suspend fun loadLatestPlayback(videoId: Long): Result<WatchHistoryItem?>
     suspend fun isFavorite(videoId: Long): Result<Boolean>
     suspend fun toggleFavorite(video: Video): Result<Boolean>
@@ -17,6 +18,8 @@ interface DetailBizPort {
 class RepositoryDetailBizPort @Inject constructor(
     private val repository: ICmsRepository
 ) : DetailBizPort {
+    override suspend fun loadCachedVideo(videoId: Long): Video? = repository.getCachedVideoDetail(videoId)
+
     override suspend fun loadVideo(videoId: Long): Result<Video> {
         return repository.getVideoDetail(videoId)
     }

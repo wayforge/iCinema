@@ -77,8 +77,8 @@ class DownloadActivity : ComponentActivity() {
                     DownloadScreen(
                         viewModel = viewModel(),
                         onBack = { finish() },
-                        onOpenPlayer = { videoId, sourceKey, episodeIndex ->
-                            PlayerActivity.start(this, videoId, sourceKey, episodeIndex)
+                        onOpenPlayer = { task ->
+                            startActivity(PlayerActivity.createIntent(this, task.videoId, task.sourceKey, task.episodeIndex, task.taskId))
                         }
                     )
                 }
@@ -91,7 +91,7 @@ class DownloadActivity : ComponentActivity() {
 private fun DownloadScreen(
     viewModel: DownloadViewModel,
     onBack: () -> Unit,
-    onOpenPlayer: (videoId: Long, sourceKey: String?, episodeIndex: Int) -> Unit
+    onOpenPlayer: (DownloadContract.UiEffect.OpenPlayer) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -99,7 +99,7 @@ private fun DownloadScreen(
         viewModel.uiEffect.collect { effect ->
             when (effect) {
                 is DownloadContract.UiEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
-                is DownloadContract.UiEffect.OpenPlayer -> onOpenPlayer(effect.videoId, effect.sourceKey, effect.episodeIndex)
+                is DownloadContract.UiEffect.OpenPlayer -> onOpenPlayer(effect)
             }
         }
     }
@@ -173,7 +173,8 @@ internal fun DownloadContent(
                     onPause = { onIntent(DownloadContract.UiIntent.Pause(task.id)) },
                     onResume = { onIntent(DownloadContract.UiIntent.Resume(task.id)) },
                     onPlay = { onIntent(DownloadContract.UiIntent.Play(task.id)) },
-                    onDelete = { pendingDeleteId = task.id }
+                    onDelete = { pendingDeleteId = task.id },
+                    isOffline = state.isOffline
                 )
             }
         }
@@ -206,7 +207,8 @@ internal fun DownloadTaskCard(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onPlay: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    isOffline: Boolean = false
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -219,16 +221,22 @@ internal fun DownloadTaskCard(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold
             )
+            val status = when {
+                task.status == DownloadTask.STATUS_COMPLETED -> "已下载"
+                isOffline && task.canPause -> "等待联网"
+                isOffline && task.canResume -> "下载未完成"
+                else -> task.statusLabel
+            }
             Text(
-                "${task.statusLabel} · ${task.progress}%",
+                if (task.needsRepair) task.statusLabel else "$status · ${task.progress}%",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (task.status == DownloadTask.STATUS_RUNNING || task.status == DownloadTask.STATUS_QUEUED || task.status == DownloadTask.STATUS_PAUSED) {
                 LinearProgressIndicator(progress = { (task.progress / 100f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
             }
-            task.errorMessage?.takeIf { it.isNotBlank() }?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            if (!isOffline && task.errorMessage != null) {
+                Text("下载暂未完成，可以继续下载。", style = MaterialTheme.typography.bodySmall)
             }
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -237,7 +245,7 @@ internal fun DownloadTaskCard(
             ) {
                 if (task.canPlay) TextButton(onClick = onPlay) {
                     Icon(Icons.Filled.PlayCircle, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
-                    Text("播放")
+                    Text(if (task.status == DownloadTask.STATUS_COMPLETED || !isOffline) "播放" else "播放已缓存片段")
                 }
                 if (task.canPause) TextButton(onClick = onPause) {
                     Icon(Icons.Filled.Pause, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
@@ -245,7 +253,12 @@ internal fun DownloadTaskCard(
                 }
                 if (task.canResume) TextButton(onClick = onResume) {
                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
-                    Text(if (task.status == DownloadTask.STATUS_FAILED) "重试" else "继续")
+                    Text(when {
+                        task.needsRepair -> if (isOffline) "联网后恢复" else "恢复离线播放"
+                        isOffline -> "联网后继续"
+                        task.status == DownloadTask.STATUS_FAILED -> "重试"
+                        else -> "继续"
+                    })
                 }
                 TextButton(onClick = onDelete) { Text("移除任务") }
             }

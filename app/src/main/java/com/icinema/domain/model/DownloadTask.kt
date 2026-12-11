@@ -24,7 +24,10 @@ data class DownloadTask(
         get() = (totalSegments - adSegmentsDetected).coerceAtLeast(0)
 
     val isTerminal: Boolean
-        get() = status == STATUS_COMPLETED || status == STATUS_FAILED || status == STATUS_CANCELLED
+        get() = status == STATUS_COMPLETED || needsRepair || status == STATUS_FAILED || status == STATUS_CANCELLED
+
+    val needsRepair: Boolean
+        get() = status == STATUS_NEEDS_REPAIR
 
     val canPause: Boolean
         get() = status == STATUS_RUNNING || status == STATUS_QUEUED
@@ -33,10 +36,11 @@ data class DownloadTask(
         get() = status == STATUS_PAUSED ||
             status == STATUS_CANCELLED ||
             status == STATUS_FAILED ||
+            needsRepair ||
             (status == STATUS_COMPLETED && progress < 100)
 
     val canPlay: Boolean
-        get() = videoId > 0L && sourceUrl.isNotBlank() &&
+        get() = !needsRepair && videoId > 0L && sourceUrl.isNotBlank() &&
             (progress > 0 || status == STATUS_COMPLETED || status == STATUS_RUNNING || status == STATUS_PAUSED)
 
     val statusLabel: String
@@ -45,6 +49,7 @@ data class DownloadTask(
             STATUS_RUNNING -> "下载中"
             STATUS_PAUSED -> "已暂停"
             STATUS_COMPLETED -> "已完成"
+            STATUS_NEEDS_REPAIR -> "待恢复离线播放"
             STATUS_FAILED -> "失败"
             STATUS_CANCELLED -> "已取消"
             else -> status
@@ -55,6 +60,7 @@ data class DownloadTask(
         const val STATUS_RUNNING = "running"
         const val STATUS_PAUSED = "paused"
         const val STATUS_COMPLETED = "completed"
+        const val STATUS_NEEDS_REPAIR = "needs_repair"
         const val STATUS_FAILED = "failed"
         const val STATUS_CANCELLED = "cancelled"
     }

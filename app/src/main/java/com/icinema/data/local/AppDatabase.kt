@@ -1,6 +1,7 @@
 package com.icinema.data.local
 
 import androidx.room.Database
+import androidx.room.AutoMigration
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import com.icinema.data.local.dao.PlaybackHistoryDao
@@ -17,7 +18,8 @@ import com.icinema.util.Converters
 
 @Database(
     entities = [CategoryEntity::class, PlaybackHistoryEntity::class, FavoriteEntity::class, SearchHistoryEntity::class, DownloadTaskEntity::class],
-    version = 9,
+    version = 10,
+    autoMigrations = [AutoMigration(from = 9, to = 10)],
     exportSchema = true
 )
 @TypeConverters(Converters::class)

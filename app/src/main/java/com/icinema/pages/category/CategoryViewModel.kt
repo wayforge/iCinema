@@ -2,6 +2,7 @@ package com.icinema.pages.category
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.icinema.data.network.NetworkStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
@@ -16,14 +17,25 @@ import kotlinx.coroutines.launch
 class CategoryViewModel @Inject constructor(
     private val bizPort: CategoryBizPort,
     private val reducer: CategoryReducer,
-    private val selectionStore: CategorySelectionStore
+    private val selectionStore: CategorySelectionStore,
+    private val network: NetworkStatus
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(CategoryContract.UiState())
+    private val _uiState = MutableStateFlow(CategoryContract.UiState(isOffline = !network.online.value))
     val uiState: StateFlow<CategoryContract.UiState> = _uiState.asStateFlow()
 
     private val _uiEffect = Channel<CategoryContract.UiEffect>()
     val uiEffect: Flow<CategoryContract.UiEffect> = _uiEffect.receiveAsFlow()
+
+    init {
+        viewModelScope.launch {
+            network.online.collect { online ->
+                val previous = _uiState.value
+                commit(CategoryContract.Mutation.NetworkChanged(!online))
+                if (online && previous.isOffline && !previous.hasLoaded) loadCategories()
+            }
+        }
+    }
 
     fun handleIntent(intent: CategoryContract.UiIntent) {
         when (intent) {
@@ -54,9 +66,10 @@ class CategoryViewModel @Inject constructor(
                     commit(CategoryContract.Mutation.CategoriesLoaded(categories, resolved))
                 }
                 .onFailure { error ->
-                    val message = error.message ?: "分类加载失败"
+                    val online = network.online.value
+                    val message = if (online) error.message ?: "分类加载失败" else "联网后会自动加载分类"
                     commit(CategoryContract.Mutation.LoadFailed(message))
-                    emitEffect(CategoryContract.UiEffect.ShowMessage(message))
+                    if (online) emitEffect(CategoryContract.UiEffect.ShowMessage(message))
                 }
         }
     }

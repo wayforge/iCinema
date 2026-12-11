@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.icinema.cast.CastController
 import com.icinema.cast.CastMedia
+import com.icinema.data.network.NetworkStatus
 import com.icinema.domain.model.PlayableEpisode
 import com.icinema.domain.model.Video
 import com.icinema.domain.model.WatchHistoryItem
@@ -16,10 +17,12 @@ import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -33,20 +36,32 @@ class DetailViewModel @Inject constructor(
     private val castController: CastController,
     private val hlsPlaybackGateway: HlsPlaybackGateway,
     private val downloadManager: EpisodeDownloadManager,
-    private val playbackSessions: PlaybackSessionCoordinator
+    private val playbackSessions: PlaybackSessionCoordinator,
+    private val network: NetworkStatus
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(DetailContract.UiState())
+    private val _uiState = MutableStateFlow(DetailContract.UiState(isOffline = !network.online.value))
     val uiState: StateFlow<DetailContract.UiState> = _uiState.asStateFlow()
 
     private val _uiEffect = Channel<DetailContract.UiEffect>()
     val uiEffect: Flow<DetailContract.UiEffect> = _uiEffect.receiveAsFlow()
 
     private var castDiscoveryJob: Job? = null
+    private var loadJob: Job? = null
     private var castSkipJob: Job? = null
     private var lastAdSnapTargetMs: Long? = null
 
     init {
+        viewModelScope.launch {
+            network.online.collectLatest { online ->
+                val previous = _uiState.value
+                commit(DetailContract.Mutation.NetworkChanged(!online))
+                if (online && previous.isOffline) {
+                    loadJob?.join()
+                    _uiState.value.currentVideoId?.let(::loadVideo)
+                }
+            }
+        }
         viewModelScope.launch {
             castController.state.collect { castState ->
                 commit(DetailContract.Mutation.CastStateChanged(castState))
@@ -128,32 +143,45 @@ class DetailViewModel @Inject constructor(
     }
 
     private fun loadVideo(videoId: Long) {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             commit(DetailContract.Mutation.LoadStarted(videoId))
-            bizPort.loadVideo(videoId)
-                .onSuccess { video ->
-                    val isFavorite = bizPort.isFavorite(videoId).getOrDefault(false)
-                    val latestPlayback = bizPort.loadLatestPlayback(videoId).getOrNull()
-                    val selection = resolvePreferredSelection(video, latestPlayback)
-                    commit(
-                        DetailContract.Mutation.LoadSucceeded(
-                            videoId = videoId,
-                            video = video,
-                            preferredSource = selection.sourceKey,
-                            preferredEpisode = selection.episodeIndex,
-                            preferredRange = selection.rangeIndex,
-                            isFavorite = isFavorite,
-                            hasPlaybackHistory = latestPlayback != null,
-                            restoredByFallback = selection.restoredByFallback
-                        )
-                    )
-                }
-                .onFailure { exception ->
-                    val message = exception.message ?: "详情加载失败"
-                    commit(DetailContract.Mutation.LoadFailed(videoId, message))
-                    emitEffect(DetailContract.UiEffect.ShowMessage(message))
+            if (_uiState.value.video?.id != videoId) {
+                bizPort.loadCachedVideo(videoId)?.let { showVideo(it, fromCache = true) }
+            }
+            val result = network.requestWhileOnline { bizPort.loadVideo(videoId) }
+            if (result == null) {
+                commit(DetailContract.Mutation.LoadFailed(videoId, "联网后会自动加载影片详情"))
+                return@launch
+            }
+            result
+                .onSuccess { if (isActive) showVideo(it, fromCache = false) }
+                .onFailure {
+                    if (isActive) commit(DetailContract.Mutation.LoadFailed(videoId, "暂时没有获取到影片详情"))
                 }
         }
+    }
+
+    private suspend fun showVideo(video: Video, fromCache: Boolean) {
+        val isFavorite = bizPort.isFavorite(video.id).getOrDefault(false)
+        val latestPlayback = bizPort.loadLatestPlayback(video.id).getOrNull()
+        val state = _uiState.value
+        if (state.currentVideoId != video.id || !currentCoroutineContext().isActive) return
+        val selection = resolvePreferredSelection(video, latestPlayback)
+        val keepSelection = state.video?.id == video.id && video.playSources.any { source ->
+            source.key == state.selectedPlaySource && source.episodes.any { it.index == state.selectedEpisode }
+        }
+        commit(DetailContract.Mutation.LoadSucceeded(
+            videoId = video.id,
+            video = video,
+            preferredSource = if (keepSelection) state.selectedPlaySource else selection.sourceKey,
+            preferredEpisode = if (keepSelection) state.selectedEpisode else selection.episodeIndex,
+            preferredRange = if (keepSelection) state.selectedRange else selection.rangeIndex,
+            isFavorite = isFavorite,
+            hasPlaybackHistory = latestPlayback != null,
+            restoredByFallback = if (keepSelection) state.restoredByFallback else selection.restoredByFallback,
+            fromCache = fromCache
+        ))
     }
 
     private fun retryLoad() {
@@ -314,6 +342,7 @@ class DetailViewModel @Inject constructor(
     }
 
     private fun clearVideo() {
+        loadJob?.cancel()
         playbackSessions.release(this)
         commit(DetailContract.Mutation.VideoCleared)
     }

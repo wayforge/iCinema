@@ -1,6 +1,8 @@
 package com.icinema.pages.home
 
 import com.icinema.R
+import com.icinema.data.local.LatestVideosStore
+import com.icinema.data.local.VideoSnapshots
 import com.icinema.data.repository.ICmsRepository
 import com.icinema.domain.model.Category
 import com.icinema.domain.model.Video
@@ -10,6 +12,8 @@ import kotlinx.coroutines.delay
 
 interface HomeBizPort {
     suspend fun loadCategories(): Result<List<Category>>
+    suspend fun loadCachedVideos(categoryId: Int?): List<Video>? = null
+    suspend fun loadCachedSearch(keyword: String): List<Video>? = null
     suspend fun loadVideos(page: Int, categoryId: Int?, keyword: String?): Result<List<Video>>
     suspend fun searchVideos(keyword: String, page: Int): Result<List<Video>>
     suspend fun loadContinueWatching(limit: Int = 10): Result<List<WatchHistoryItem>>
@@ -19,22 +23,35 @@ interface HomeBizPort {
 }
 
 class RepositoryHomeBizPort @Inject constructor(
-    private val repository: ICmsRepository
+    private val repository: ICmsRepository,
+    private val latestVideosStore: LatestVideosStore,
+    private val snapshots: VideoSnapshots
 ) : HomeBizPort {
     override suspend fun loadCategories(): Result<List<Category>> {
         return repository.getCategoryList()
     }
+
+    override suspend fun loadCachedVideos(categoryId: Int?): List<Video>? =
+        if (categoryId == null) latestVideosStore.read()?.videos else snapshots.readCategory(categoryId)
+
+    override suspend fun loadCachedSearch(keyword: String): List<Video>? = snapshots.readSearch(keyword)
 
     override suspend fun loadVideos(page: Int, categoryId: Int?, keyword: String?): Result<List<Video>> {
         return repository.getVideoList(
             page = page,
             categoryId = categoryId,
             keyword = keyword
-        )
+        ).onSuccess { videos ->
+            if (page == 1 && keyword == null) {
+                if (categoryId == null) latestVideosStore.save(videos) else snapshots.saveCategory(categoryId, videos)
+            }
+        }
     }
 
     override suspend fun searchVideos(keyword: String, page: Int): Result<List<Video>> {
-        return repository.searchVideo(keyword = keyword, page = page)
+        return repository.searchVideo(keyword = keyword, page = page).onSuccess {
+            if (page == 1) snapshots.saveSearch(keyword, it)
+        }
     }
 
     override suspend fun loadContinueWatching(limit: Int): Result<List<WatchHistoryItem>> {
@@ -50,7 +67,7 @@ class RepositoryHomeBizPort @Inject constructor(
     }
 
     override suspend fun clearSearchHistory(): Result<Unit> {
-        return repository.clearSearchHistory()
+        return repository.clearSearchHistory().onSuccess { snapshots.clearSearches() }
     }
 
 }

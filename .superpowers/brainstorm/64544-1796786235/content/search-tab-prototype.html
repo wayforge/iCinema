@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iCinema · 搜索页原型</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; }
+  :root { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  body { margin: 0; background: #e9ebe4; color: #1d2c25; }
+  button, input { font: inherit; }
+  button { cursor: pointer; }
+  button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+  [hidden] { display: none !important; }
+  .symbols { position: absolute; width: 0; height: 0; }
+  .icon { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .sheet { width: min(100% - 56px, 1040px); margin: auto; }
+  .mast { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 23px 0 17px; border-bottom: 1px solid #cdd5ca; }
+  .wordmark { font-size: 16px; font-weight: 760; letter-spacing: -.4px; }
+  .eyebrow { color: #506558; font-size: 11px; font-weight: 700; letter-spacing: .14em; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 420px); gap: clamp(36px, 8vw, 112px); align-items: center; padding: 25px 0 28px; }
+  .intro h1 { font-size: clamp(34px, 5vw, 55px); line-height: 1.14; letter-spacing: -.045em; margin: 11px 0 15px; }
+  .intro > p { margin: 0; max-width: 33ch; font-size: 15px; line-height: 1.7; color: #45594d; }
+  .controls { display: flex; flex-wrap: wrap; gap: 12px 20px; margin: 24px 0; }
+  .control-label { display: block; font-size: 11px; margin: 0 0 7px 2px; color: #526559; }
+  .segments { display: inline-flex; background: #dde3d9; border-radius: 10px; padding: 3px; gap: 2px; }
+  .segments button { color: #385246; background: transparent; border: 0; min-height: 34px; padding: 4px 10px; border-radius: 8px; font-size: 12px; white-space: nowrap; }
+  .segments button[aria-pressed="true"] { color: #184c3d; background: #fcfdf9; box-shadow: 0 1px 3px #1a36211d; font-weight: 700; }
+  .notes { margin: 24px 0 0; padding: 0; list-style: none; max-width: 370px; border-top: 1px solid #cdd5ca; }
+  .notes li { border-bottom: 1px solid #cdd5ca; padding: 12px 0; color: #45594d; font-size: 13px; line-height: 1.5; }
+  .notes strong { color: #22372c; }
+  .phone {
+    --bg: #f7f8f5; --primary: #006b57; --on-primary: #fff; --text: #18231d; --muted: #516057;
+    --field: #ebf0e9; --line: #d1ddd3; --chip: #e5ede6; --selected: #d0efe3;
+    position: relative; min-width: 0; height: min(752px, calc(100svh - 91px)); min-height: 560px;
+    display: flex; flex-direction: column; background: var(--bg); color: var(--text); color-scheme: light;
+    border: 5px solid #27352e; border-radius: 30px; overflow: hidden; box-shadow: 0 16px 48px #23382924;
+  }
+  .phone[data-theme="dark"] {
+    --bg: #101715; --primary: #82d5c3; --on-primary: #08231d; --text: #e4ece7; --muted: #b7c9bf;
+    --field: #1b2621; --line: #3b4b42; --chip: #283830; --selected: #124f43; color-scheme: dark;
+  }
+  .phone-status { display: flex; justify-content: space-between; padding: 12px 17px 5px; font-size: 11px; font-weight: 650; color: var(--muted); }
+  .phone-header { padding: 8px 19px 10px; }
+  .phone-header h2 { font-size: 24px; letter-spacing: -.035em; margin: 0 0 13px; }
+  .search-form { display: flex; align-items: center; gap: 8px; }
+  .field { display: flex; flex: 1; min-width: 0; align-items: center; gap: 10px; height: 48px; padding: 0 12px; border-radius: 15px; border: 1px solid var(--line); background: var(--field); color: var(--primary); }
+  .field:focus-within { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+  .field input { width: 100%; min-width: 0; height: 100%; padding: 0; border: 0; outline: none; background: transparent; color: var(--text); font-size: 16px; }
+  .field input::placeholder { color: var(--muted); opacity: 1; }
+  .field input::-webkit-search-cancel-button { display: none; }
+  .text-action, .clear-input { color: var(--primary); background: none; border: 0; min-height: 44px; }
+  .text-action { font-size: 12px; padding: 0 3px 0 10px; white-space: nowrap; }
+  .clear-input { display: grid; place-items: center; margin-right: -10px; padding: 0; min-width: 44px; }
+  .clear-input .icon { width: 17px; height: 17px; }
+  .submit, .confirm { background: var(--primary); color: var(--on-primary); border: 0; border-radius: 12px; min-height: 44px; padding: 0 12px; font-size: 13px; font-weight: 700; white-space: nowrap; }
+  .contents { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 7px 19px 18px; }
+  .group + .group { margin-top: 13px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .group-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 42px; }
+  .group h3 { font-size: 16px; margin: 0; }
+  .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px 10px; }
+  .poster-card { min-width: 0; padding: 0 0 2px; border: 0; border-radius: 9px; overflow: hidden; text-align: left; background: transparent; color: var(--text); }
+  .poster-card:hover .art { filter: brightness(1.13); }
+  .art { display: block; width: 100%; aspect-ratio: 2 / 3; border-radius: 9px; background: var(--field); }
+  .film-name { display: block; margin: 6px 1px 2px; font-weight: 650; font-size: 13px; line-height: 1.4; }
+  .film-meta { display: block; margin: 0 1px; color: var(--muted); font-size: 11px; line-height: 1.4; }
+  .chips { display: flex; flex-wrap: wrap; gap: 2px 7px; }
+  .chips button { border: 0; min-height: 44px; max-width: 100%; background: transparent; color: var(--text); padding: 4px 0; }
+  .chips span { display: block; border: 1px solid var(--line); border-radius: 9px; background: var(--chip); padding: 7px 10px; font-size: 12px; overflow-wrap: anywhere; }
+  .hint { padding: 21px 2px; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+  .bottom { display: flex; justify-content: space-around; padding: 8px 0 10px; border-top: 1px solid var(--line); color: var(--muted); }
+  .nav { width: 32%; display: grid; justify-items: center; gap: 3px; font-size: 11px; }
+  .nav i { display: grid; place-items: center; width: 59px; height: 29px; border-radius: 20px; }
+  .nav[aria-current] { color: var(--primary); font-weight: 700; }
+  .nav[aria-current] i { background: var(--selected); }
+  dialog { width: min(320px, calc(100vw - 42px)); max-height: calc(100svh - 42px); padding: 20px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 20px; }
+  dialog::backdrop { background: #0c1c15ad; }
+  dialog h3 { margin: 10px 0 6px; }
+  dialog p { color: var(--muted); font-size: 13px; line-height: 1.5; }
+  dialog .art { width: 116px; }
+  .dialog-actions { display: flex; justify-content: flex-end; align-items: center; gap: 14px; margin-top: 15px; }
+  @media (max-width: 760px) {
+    .sheet { width: min(100% - 28px, 440px); }
+    .mast { padding-top: 14px; padding-bottom: 10px; }
+    .layout { grid-template-columns: minmax(0, 1fr); gap: 15px; padding-top: 15px; }
+    .intro h1 { font-size: 30px; margin: 4px 0 8px; }
+    .intro > p { font-size: 13px; }
+    .controls { margin: 13px 0 0; gap: 7px 13px; }
+    .notes { margin: 0; }
+    .phone { height: 620px; min-height: 0; border-width: 3px; border-radius: 22px; }
+  }
+</style>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="search-icon" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></symbol>
+  <symbol id="close-icon" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="home-icon" viewBox="0 0 24 24"><path d="M3 10 12 3l9 7M5 9v11h5v-6h4v6h5V9"/></symbol>
+  <symbol id="library-icon" viewBox="0 0 24 24"><path d="M4 7v13h13M7 4h13v13H7zM12 8l4 2.5-4 2.5z"/></symbol>
+  <symbol id="orbit" viewBox="0 0 120 180">
+    <path fill="#152843" d="M0 0h120v180H0z"/><path fill="#254867" d="M0 97h120v83H0z"/>
+    <circle cx="83" cy="56" r="28" fill="#dfaa76"/><path fill="#ba764f" d="M59 43c17 7 32 7 49 0a28 28 0 0 1-3 29c-16-1-30-6-46-15z"/>
+    <path d="M27 80c7 12 30 10 62-2 17-6 30-15 35-22" fill="none" stroke="#f4cc99" stroke-width="2"/>
+    <path fill="#172e49" d="m0 142 27-22 27 12 25-22 41 22v48H0z"/>
+    <path fill="#101d30" d="m0 155 36-13 22 7 30-13 32 8v36H0z"/><path stroke="#c4dbd5" d="M17 24h2M42 54h2M35 16h2M105 14h2M13 66h2"/>
+  </symbol>
+  <symbol id="coast" viewBox="0 0 120 180">
+    <path fill="#b6c7a8" d="M0 0h120v180H0z"/><circle cx="35" cy="49" r="22" fill="#f9dab0"/>
+    <path fill="#648879" d="m0 89 31-17 22 10 37-19 30 8v109H0z"/>
+    <path fill="#36665e" d="m0 115 41-14 29 8 50-26v97H0z"/>
+    <path fill="#23493f" d="m0 149 30-18 36 5 54-15v59H0z"/>
+    <path fill="none" stroke="#dbe4cc" stroke-width="2" d="m13 122 31-10m20 17 29-8m-79 38 36-12"/>
+    <path fill="#efc79a" d="m80 89 4 1 2 27-11 3zm-2 1 5-6 5 5z"/>
+  </symbol>
+  <symbol id="noir" viewBox="0 0 120 180">
+    <path fill="#301c2b" d="M0 0h120v180H0z"/><path fill="#663544" d="M17 0h1v180h-1zm25 0h1v180h-1zm25 0h1v180h-1zm25 0h1v180h-1z"/>
+    <path fill="#d0845f" d="M33 29h55v103H33z"/><path fill="#f1b77e" d="M40 37h40v86H40z"/>
+    <circle cx="60" cy="82" r="13" fill="#361f2d"/><path fill="#361f2d" d="M46 133v-22a14 14 0 0 1 28 0v22z"/>
+    <path fill="#221821" d="M0 132h120v48H0z"/><path fill="#9b5559" d="m49 132 25 0 16 33H27z"/>
+  </symbol>
+  <symbol id="signal" viewBox="0 0 120 180">
+    <path fill="#211b37" d="M0 0h120v180H0z"/><circle cx="60" cy="75" r="34" fill="#55406e"/>
+    <path fill="none" stroke="#e4aac9" stroke-width="2" d="M17 76h16l8-14 8 27 10-41 13 57 10-29h21"/>
+    <path fill="#372a53" d="m0 123 22-17 19 9 24-20 55 33v52H0z"/><path fill="#221934" d="m0 151 29-17 28 12 34-12 29 9v37H0z"/>
+  </symbol>
+</svg>
+
+<main class="sheet">
+  <header class="mast"><div class="wordmark">iCinema</div><span class="eyebrow">搜索体验 · 交互草稿</span></header>
+  <div class="layout">
+    <section class="intro" aria-labelledby="prototype-title">
+      <h1 id="prototype-title">iCinema 搜索</h1>
+      <p>试点海报打开详情，或用「科幻」标签直接重搜。页面默认不聚焦搜索框。</p>
+      <div class="controls">
+        <div>
+          <span class="control-label" id="theme-label">外观</span>
+          <div class="segments" role="group" aria-labelledby="theme-label">
+            <button type="button" data-theme="light" aria-pressed="true">浅色</button>
+            <button type="button" data-theme="dark" aria-pressed="false">深色</button>
+          </div>
+        </div>
+        <div>
+          <span class="control-label" id="scenario-label">样例状态</span>
+          <div class="segments" role="group" aria-labelledby="scenario-label">
+            <button type="button" data-scenario="history" aria-pressed="true">有影片</button>
+            <button type="button" data-scenario="keywords" aria-pressed="false">仅关键词</button>
+            <button type="button" data-scenario="fresh" aria-pressed="false">无历史</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="phone" id="phone" data-theme="light" aria-label="iCinema 搜索页预览">
+      <div class="phone-status" aria-hidden="true"><span>9:41</span><span>▂ ▄ ▆ &nbsp; ▰</span></div>
+      <header class="phone-header">
+        <h2 id="search-heading" tabindex="-1">搜索</h2>
+        <form class="search-form" id="form" role="search">
+          <div class="field">
+            <svg class="icon" aria-hidden="true"><use href="#search-icon"/></svg>
+            <input id="query" type="search" aria-label="搜索片名或关键词" placeholder="搜索片名或关键词" autocomplete="off" enterkeyhint="search">
+            <button class="clear-input" id="clear-input" type="button" aria-label="清空搜索内容" hidden><svg class="icon" aria-hidden="true"><use href="#close-icon"/></svg></button>
+          </div>
+          <button class="submit" id="submit" type="submit" hidden>搜索</button>
+        </form>
+      </header>
+      <div class="contents" id="contents">
+        <section class="group" id="recent" aria-labelledby="recent-title">
+          <div class="group-header"><h3 id="recent-title">最近打开</h3><button class="text-action" id="clear-films" type="button" aria-label="清空最近打开的影片">清空</button></div>
+          <div class="grid" id="recent-films"></div>
+        </section>
+        <section class="group" id="history" aria-labelledby="history-title">
+          <div class="group-header"><h3 id="history-title">最近搜索</h3><button class="text-action" id="clear-keywords" type="button" aria-label="清空最近搜索关键词">清空</button></div>
+          <div class="chips" id="keywords"></div>
+        </section>
+        <p class="hint" id="welcome" hidden>输入片名或关键词，找一部想看的影片。</p>
+        <section class="group" id="results" aria-labelledby="results-title" hidden>
+          <div class="group-header"><h3 id="results-title" tabindex="-1" aria-live="polite"></h3><button class="text-action" id="back-to-history" type="button">返回历史</button></div>
+          <div class="grid" id="result-films"></div>
+          <p class="hint" id="no-results" hidden>没有找到匹配的示例影片，试试「科幻」或「海岸」。</p>
+        </section>
+      </div>
+      <div class="bottom" aria-label="底部导航示意">
+        <span class="nav"><i><svg class="icon" aria-hidden="true"><use href="#home-icon"/></svg></i>首页</span>
+        <span class="nav" aria-current="page"><i><svg class="icon" aria-hidden="true"><use href="#search-icon"/></svg></i>搜索</span>
+        <span class="nav"><i><svg class="icon" aria-hidden="true"><use href="#library-icon"/></svg></i>片库</span>
+      </div>
+      <dialog id="details" aria-labelledby="detail-title">
+        <svg class="art" aria-hidden="true"><use id="detail-art"/></svg>
+        <h3 id="detail-title"></h3><div class="film-meta" id="detail-meta"></div>
+        <p>影片详情示意</p>
+        <form class="dialog-actions" method="dialog"><button class="confirm" type="submit">返回搜索</button></form>
+      </dialog>
+      <dialog id="clear-dialog" aria-labelledby="clear-title">
+        <h3 id="clear-title"></h3><p>只清空这一组示例记录。</p>
+        <form class="dialog-actions" method="dialog">
+          <button class="text-action" value="cancel" type="submit">取消</button>
+          <button class="confirm" value="clear" type="submit">确认清空</button>
+        </form>
+      </dialog>
+    </section>
+
+    <ul class="notes" aria-label="草稿说明">
+      <li><strong>最近打开</strong> · 记录从搜索结果点开的影片，同一部片只显示一次，最多六部。</li>
+      <li><strong>最近搜索</strong> · 点击关键词即可重搜。旧关键词保留为标签。</li>
+      <li>片名、海报和历史均为示例数据。</li>
+    </ul>
+  </div>
+</main>
+<style>
+  @media (min-width: 761px) {
+    .layout { grid-template-rows: 1fr 1fr; row-gap: 0; }
+    .intro { grid-area: 1 / 1; align-self: end; }
+    .notes { grid-area: 2 / 1; align-self: start; }
+    .phone { grid-area: 1 / 2 / 3; }
+  }
+</style>
+<script>
+  const films = [
+    { id: 'orbit', name: '边界轨道', meta: '2025 · 科幻', tags: '太空' },
+    { id: 'coast', name: '无声海岸', meta: '2024 · 纪录片', tags: '海洋' },
+    { id: 'noir', name: '门后的灯', meta: '2026 · 悬疑', tags: '推理' },
+    { id: 'signal', name: '零点信号', meta: '2025 · 科幻', tags: '太空 悬疑' }
+  ];
+  const sampleKeywords = ['科幻', '海岸', '悬疑'];
+  const byId = id => document.getElementById(id);
+  const phone = byId('phone');
+  const input = byId('query');
+  const details = byId('details');
+  const clearDialog = byId('clear-dialog');
+  let recentFilms = [];
+  let keywords = [];
+  let submitted = '';
+  let clearTarget;
+
+  function syncInput() {
+    byId('clear-input').hidden = input.value.length === 0;
+    byId('submit').hidden = !input.value.trim() || submitted === input.value.trim();
+  }
+
+  function posterCard(film, fromResults) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'poster-card';
+    const art = byId('detail-art').parentElement.cloneNode(true);
+    art.firstElementChild.removeAttribute('id');
+    art.firstElementChild.setAttribute('href', `#${film.id}`);
+    const name = document.createElement('span');
+    name.className = 'film-name';
+    name.textContent = film.name;
+    const meta = document.createElement('span');
+    meta.className = 'film-meta';
+    meta.textContent = film.meta;
+    card.append(art, name, meta);
+    card.addEventListener('click', () => {
+      if (fromResults) {
+        recentFilms = [film, ...recentFilms.filter(item => item.id !== film.id)].slice(0, 6);
+      }
+      byId('detail-art').setAttribute('href', `#${film.id}`);
+      byId('detail-title').textContent = film.name;
+      byId('detail-meta').textContent = film.meta;
+      details.showModal();
+    });
+    return card;
+  }
+
+  function render() {
+    byId('recent').hidden = Boolean(submitted) || recentFilms.length === 0;
+    byId('history').hidden = Boolean(submitted) || keywords.length === 0;
+    byId('welcome').hidden = Boolean(submitted) || recentFilms.length + keywords.length > 0;
+    byId('results').hidden = !submitted;
+
+    if (submitted) {
+      const matches = films.filter(film => `${film.name} ${film.meta} ${film.tags}`.includes(submitted));
+      byId('results-title').textContent = `搜索结果 · ${matches.length} 部`;
+      byId('result-films').replaceChildren(...matches.map(film => posterCard(film, true)));
+      byId('no-results').hidden = matches.length > 0;
+    } else {
+      byId('recent-films').replaceChildren(...recentFilms.map(film => posterCard(film, false)));
+      byId('keywords').replaceChildren(...keywords.map(keyword => {
+        const chip = document.createElement('button');
+        const label = document.createElement('span');
+        chip.type = 'button';
+        label.textContent = keyword;
+        chip.append(label);
+        chip.addEventListener('click', () => search(keyword));
+        return chip;
+      }));
+    }
+    byId('contents').scrollTop = 0;
+    syncInput();
+  }
+
+  function search(keyword) {
+    const normalized = keyword.trim();
+    if (!normalized) return;
+    submitted = normalized;
+    input.value = normalized;
+    keywords = [submitted, ...keywords.filter(item => item !== submitted)].slice(0, 8);
+    input.blur();
+    render();
+    byId('results-title').focus();
+  }
+
+  function resetSearch() {
+    submitted = '';
+    input.value = '';
+    input.blur();
+    render();
+  }
+
+  function setScenario(scenario) {
+    recentFilms = scenario === 'history' ? films.slice(0, 3) : [];
+    keywords = scenario === 'fresh' ? [] : [...sampleKeywords];
+    resetSearch();
+  }
+
+  const themes = document.querySelectorAll('button[data-theme]');
+  themes.forEach(button => button.addEventListener('click', () => {
+    phone.dataset.theme = button.dataset.theme;
+    themes.forEach(option => option.setAttribute('aria-pressed', String(option === button)));
+  }));
+  const scenarios = document.querySelectorAll('button[data-scenario]');
+  scenarios.forEach(button => button.addEventListener('click', () => {
+    scenarios.forEach(option => option.setAttribute('aria-pressed', String(option === button)));
+    setScenario(button.dataset.scenario);
+  }));
+
+  input.addEventListener('input', syncInput);
+  byId('form').addEventListener('submit', event => {
+    event.preventDefault();
+    search(input.value);
+  });
+  function returnToHistory() {
+    resetSearch();
+    byId('search-heading').focus();
+  }
+  byId('clear-input').addEventListener('click', returnToHistory);
+  byId('back-to-history').addEventListener('click', returnToHistory);
+
+  function askToClear(target, title) {
+    clearTarget = target;
+    clearDialog.returnValue = '';
+    byId('clear-title').textContent = title;
+    clearDialog.showModal();
+  }
+  byId('clear-films').onclick = () => askToClear('films', '清空最近打开的影片？');
+  byId('clear-keywords').onclick = () => askToClear('keywords', '清空最近搜索关键词？');
+  clearDialog.addEventListener('close', () => {
+    if (clearDialog.returnValue !== 'clear') return;
+    if (clearTarget === 'films') recentFilms = [];
+    else keywords = [];
+    render();
+    byId('search-heading').focus();
+  });
+
+  setScenario('history');
+</script>
+</body>
+</html>

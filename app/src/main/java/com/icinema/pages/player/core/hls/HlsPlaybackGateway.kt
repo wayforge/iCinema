@@ -19,13 +19,26 @@ class HlsPlaybackGateway @Inject constructor(
 ) {
     suspend fun prepare(
         originUrl: String,
-        target: HlsProxyTarget
+        target: HlsProxyTarget,
+        allowNetwork: Boolean = true,
+        positionMs: Long = 0L,
+        originalPositionMs: Long? = null,
+        refreshPlaylists: Boolean = false,
+        downloadOnly: Boolean = false
     ): Result<HlsPrepareResult> {
         return runCatching {
             Log.i(TAG, "prepare begin target=$target url=${originUrl.take(120)}")
             // Download page / prior cache: if first content TS exists, open proxy immediately.
             // awaitReady also tries disk first, then networks only for missing prefix.
-            val ready = ingestEngine.awaitReady(originUrl)
+            val useNetwork = allowNetwork && !downloadOnly
+            var refreshed = refreshPlaylists && useNetwork
+            var ready = if (useNetwork) ingestEngine.awaitReady(originUrl, refresh = refreshed)
+                else ingestEngine.tryReadyFromDiskCache(originUrl, allowNetwork = false,
+                    positionMs = positionMs, originalPositionMs = originalPositionMs, downloadOnly = downloadOnly)
+            if (!ready && useNetwork && !refreshed && ingestEngine.hasExpiredAddress(originUrl)) {
+                refreshed = true
+                ready = ingestEngine.awaitReady(originUrl, refresh = true)
+            }
             val fromDisk = ready && ingestEngine.progress.value.ready
             if (!ready) {
                 val detail = ingestEngine.progress.value.errorMessage
@@ -33,12 +46,9 @@ class HlsPlaybackGateway @Inject constructor(
                 Log.e(TAG, "prepare not ready: $detail")
                 error(detail)
             }
-            ingestEngine.freezeAdIndex(originUrl)
-            val playbackUrl = deliveryProxy.proxyUrl(
-                originUrl = originUrl,
-                type = HlsProxyResourceType.Manifest,
-                target = target
-            )
+            val timeline = if (useNetwork) ingestEngine.freezeAdIndex(originUrl) else ingestEngine.frozenTimeline(originUrl)
+            val playbackUrl = deliveryProxy.playbackUrl(originUrl, target, timeline, refreshed,
+                offline = !useNetwork, downloadOnly = downloadOnly)
             val progress = ingestEngine.progress.value
             Log.i(
                 TAG,
@@ -50,7 +60,8 @@ class HlsPlaybackGateway @Inject constructor(
                 playbackUrl = playbackUrl,
                 originUrl = originUrl,
                 target = target,
-                progress = progress
+                progress = progress,
+                timeline = timeline
             )
         }
     }
@@ -102,17 +113,22 @@ class HlsPlaybackGateway @Inject constructor(
         return ingestEngine.snapOutOfAd(originUrl, positionMs)
     }
 
+    internal fun snapOutOfAd(originUrl: String, positionMs: Long, timeline: HlsPlaybackTimeline?): Long =
+        ingestEngine.snapOutOfAd(originUrl, positionMs, timeline)
+
     fun markCurrentSegmentAsAd(
         originUrl: String,
         playbackPositionMs: Long,
         videoTitle: String,
-        episodeTitle: String
+        episodeTitle: String,
+        timeline: HlsPlaybackTimeline? = null
     ): Result<MarkedHlsAdSegment> {
         return deliveryProxy.markCurrentSegmentAsAd(
             originUrl = originUrl,
             playbackPositionMs = playbackPositionMs,
             videoTitle = videoTitle,
-            episodeTitle = episodeTitle
+            episodeTitle = episodeTitle,
+            timeline = timeline
         )
     }
 

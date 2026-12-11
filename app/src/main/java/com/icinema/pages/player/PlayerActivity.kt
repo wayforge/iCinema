@@ -38,17 +38,20 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_VIDEO_ID = "extra_video_id"
         private const val EXTRA_SOURCE_KEY = "extra_source_key"
         private const val EXTRA_EPISODE_INDEX = "extra_episode_index"
+        private const val EXTRA_DOWNLOAD_TASK_ID = "extra_download_task_id"
 
         fun createIntent(
             context: Context,
             videoId: Long,
             sourceKey: String?,
-            episodeIndex: Int
+            episodeIndex: Int,
+            downloadTaskId: Long? = null
         ): Intent {
             return Intent(context, PlayerActivity::class.java).apply {
                 putExtra(EXTRA_VIDEO_ID, videoId)
                 putExtra(EXTRA_SOURCE_KEY, sourceKey)
                 putExtra(EXTRA_EPISODE_INDEX, episodeIndex)
+                if (downloadTaskId != null) putExtra(EXTRA_DOWNLOAD_TASK_ID, downloadTaskId)
             }
         }
 
@@ -74,6 +77,7 @@ class PlayerActivity : ComponentActivity() {
 
         val sourceKey = intent.getStringExtra(EXTRA_SOURCE_KEY)
         val episodeIndex = intent.getIntExtra(EXTRA_EPISODE_INDEX, 0)
+        val downloadTaskId = intent.getLongExtra(EXTRA_DOWNLOAD_TASK_ID, -1L).takeIf { it > 0L }
 
         setContent {
             iCinemaTheme(darkTheme = true) {
@@ -90,6 +94,7 @@ class PlayerActivity : ComponentActivity() {
                         videoId = videoId,
                         sourceKey = sourceKey,
                         episodeIndex = episodeIndex,
+                        downloadTaskId = downloadTaskId,
                         onBackClick = {
                             if (playerViewModel.consumeHomeRefreshSignal()) {
                                 setResult(RESULT_OK, Intent().putExtra(EXTRA_HOME_REFRESH, true))
@@ -123,6 +128,7 @@ private fun PlayerScreen(
     videoId: Long,
     sourceKey: String?,
     episodeIndex: Int,
+    downloadTaskId: Long?,
     onBackClick: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -131,8 +137,8 @@ private fun PlayerScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(videoId, sourceKey, episodeIndex) {
-        viewModel.handleIntent(PlayerContract.UiIntent.Load(videoId, sourceKey, episodeIndex))
+    LaunchedEffect(videoId, sourceKey, episodeIndex, downloadTaskId) {
+        viewModel.handleIntent(PlayerContract.UiIntent.Load(videoId, sourceKey, episodeIndex, downloadTaskId))
     }
 
     LaunchedEffect(viewModel) {

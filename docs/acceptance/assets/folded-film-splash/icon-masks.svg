@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="260" viewBox="0 0 880 260">
+  <title>iCinema folded-film icon mask previews</title>
+  <defs>
+    <g id="mark" transform="translate(17.5 14) scale(.5)">
+      <path fill="#f86645" d="M122 31H62L22 71V129H82L122 89H63V71H103Z"/>
+      <path fill="#d84f36" d="M63 89H122L82 129H22Z"/>
+      <path fill="#f86645" d="M92 63L124 81L92 99Z"/>
+    </g>
+    <g id="mono" transform="translate(17.5 14) scale(.5)" fill="#e2ece7">
+      <path d="M122 31H62L22 71V129H82L122 89H63V71H103Z"/>
+      <path d="M92 63L124 81L92 99Z"/>
+    </g>
+    <clipPath id="circle"><circle cx="54" cy="54" r="54"/></clipPath>
+    <clipPath id="square"><rect width="108" height="108" rx="20"/></clipPath>
+    <clipPath id="teardrop"><path d="M54 0A54 54 0 0 1 108 54V108H54A54 54 0 0 1 54 0Z"/></clipPath>
+  </defs>
+  <rect width="880" height="260" fill="#202225"/>
+  <g transform="translate(30 25) scale(1.6)" clip-path="url(#circle)"><rect width="108" height="108" fill="#121212"/><use href="#mark"/></g>
+  <g transform="translate(245 25) scale(1.6)" clip-path="url(#square)"><rect width="108" height="108" fill="#121212"/><use href="#mark"/></g>
+  <g transform="translate(460 25) scale(1.6)" clip-path="url(#teardrop)"><rect width="108" height="108" fill="#121212"/><use href="#mark"/></g>
+  <g transform="translate(675 25) scale(1.6)" clip-path="url(#circle)"><rect width="108" height="108" fill="#274b40"/><use href="#mono"/></g>
+  <g fill="#e2e2e2" font-family="sans-serif" font-size="16" text-anchor="middle">
+    <text x="116" y="230">Circle</text><text x="331" y="230">Rounded square</text><text x="546" y="230">Teardrop</text><text x="761" y="230">Monochrome</text>
+  </g>
+</svg>

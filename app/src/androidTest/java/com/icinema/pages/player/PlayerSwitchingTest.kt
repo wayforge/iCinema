@@ -1,0 +1,651 @@
+package com.icinema.pages.player
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.util.Base64
+import androidx.lifecycle.ViewModelStore
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.room.Room
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.google.gson.Gson
+import com.icinema.cast.CastController
+import com.icinema.cast.CastDevice
+import com.icinema.cast.CastMedia
+import com.icinema.cast.CastState
+import com.icinema.data.local.AppDatabase
+import com.icinema.data.local.dao.DownloadTaskDao
+import com.icinema.data.local.dao.PlaybackHistoryDao
+import com.icinema.data.local.entity.PlaybackHistoryEntity
+import com.icinema.data.network.NetworkStatus
+import com.icinema.data.network.ResourceUrlResolver
+import com.icinema.domain.model.DownloadTask
+import com.icinema.domain.model.Video
+import com.icinema.pages.download.EpisodeDownloadManager
+import com.icinema.pages.player.core.PlaybackCacheManager
+import com.icinema.pages.player.core.PlaybackMediaSourceFactory
+import com.icinema.pages.player.core.PlaybackSessionCoordinator
+import com.icinema.pages.player.core.PlayerPreloadCoordinator
+import com.icinema.pages.player.core.ResourceDataSpecResolver
+import com.icinema.pages.player.core.hls.HlsAdRuleStore
+import com.icinema.pages.player.core.hls.HlsDeliveryProxy
+import com.icinema.pages.player.core.hls.HlsIngestEngine
+import com.icinema.pages.player.core.hls.HlsManifestRewriter
+import com.icinema.pages.player.core.hls.HlsPersistentCache
+import com.icinema.pages.player.core.hls.HlsPlaybackGateway
+import java.io.File
+import java.io.IOException
+import java.net.Proxy
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Real VM, player, HLS pipeline and Room; gates control only external metadata/persistence timing. */
+@UnstableApi
+@RunWith(AndroidJUnit4::class)
+class PlayerSwitchingTest {
+    private lateinit var context: IsolatedContext
+    private lateinit var database: AppDatabase
+    private lateinit var history: PlaybackHistoryDao
+    private lateinit var downloadTasks: DownloadTaskDao
+    private lateinit var cache: HlsPersistentCache
+    private lateinit var downloads: EpisodeDownloadManager
+    private lateinit var ingest: HlsIngestEngine
+    private lateinit var gateway: HlsPlaybackGateway
+    private lateinit var upstream: OkHttpClient
+    private lateinit var biz: GatedBizPort
+    private lateinit var vm: PlayerViewModel
+    private lateinit var store: ViewModelStore
+    private val cast = FixtureCastController()
+    private val activeRequests = AtomicInteger()
+    private val renewedPlaylists = AtomicInteger()
+    private val resourceRequests = ConcurrentHashMap<String, AtomicInteger>()
+    private val online = MutableStateFlow(true)
+    private val network = NetworkStatus(online)
+    @Volatile private var missingSegmentStatus: Int? = null
+    @Volatile private var repairSegmentGate: Gate? = null
+
+    @Before
+    fun setUp() = runBlocking {
+        context = IsolatedContext(InstrumentationRegistry.getInstrumentation().targetContext)
+        database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        history = database.playbackHistoryDao()
+        downloadTasks = database.downloadTaskDao()
+        biz = GatedBizPort(history) { id -> downloads.tasks.first().firstOrNull { it.id == id } }
+        upstream = OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .addInterceptor(Interceptor { chain ->
+                activeRequests.incrementAndGet()
+                try {
+                    val request = chain.request()
+                    val url = request.url
+                    resourceRequests.computeIfAbsent(url.encodedPath) { AtomicInteger() }.incrementAndGet()
+                    if (url.host != "switching.invalid") throw IOException("Unexpected fixture host")
+                    val manifest = url.encodedPath.endsWith(".m3u8")
+                    if (!manifest && !url.encodedPath.endsWith(".aac")) {
+                        throw IOException("Unexpected fixture resource")
+                    }
+                    val missingSegment = url.encodedPath.endsWith("/77.aac")
+                    val errorStatus = missingSegmentStatus.takeIf { missingSegment }
+                    if (url.encodedPath.endsWith("/119.aac")) repairSegmentGate?.let { runBlocking { it.hold() } }
+                    val renewed = manifest && request.header("Cache-Control") == "no-cache"
+                    if (renewed) renewedPlaylists.incrementAndGet()
+                    val body = when {
+                        errorStatus != null -> ByteArray(0)
+                        renewed -> PLAYLIST.replace(Regex("(?m)^(\\d+\\.aac)$"), "renewed-$1").toByteArray()
+                        manifest -> PLAYLIST.toByteArray()
+                        else -> SILENT_AAC
+                    }
+                    val contentType = if (manifest) "application/vnd.apple.mpegurl" else "audio/aac"
+                    Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                        .code(errorStatus ?: 200).message(if (errorStatus != null) "Unavailable" else "OK")
+                        .body(body.toResponseBody(contentType.toMediaType())).build()
+                } finally {
+                    activeRequests.decrementAndGet()
+                }
+            }).build()
+        val cacheManager = PlaybackCacheManager(context)
+        cache = HlsPersistentCache(cacheManager)
+        val rules = HlsAdRuleStore(context, Gson())
+        val rewriter = HlsManifestRewriter()
+        ingest = HlsIngestEngine(upstream, cache, rewriter, rules, network)
+        gateway = HlsPlaybackGateway(HlsDeliveryProxy(upstream, rewriter, cache, rules, ingest, network), ingest, rules)
+        val sessions = PlaybackSessionCoordinator(gateway, cast)
+        downloads = EpisodeDownloadManager(upstream, cache, cacheManager, rewriter, rules, downloadTasks, network)
+        onMain {
+            store = ViewModelStore()
+            vm = PlayerViewModel(
+                context, biz, PlayerReducer(),
+                PlaybackMediaSourceFactory(context, ResourceDataSpecResolver(ResourceUrlResolver())),
+                PlayerPreloadCoordinator(gateway), sessions, gateway, cast, network, downloads
+            )
+            store.put("player", vm)
+        }
+    }
+
+    @Test
+    fun offlineRepairCanBeRetriedAfterFailureAndResumesAtTheSavedPosition() = runBlocking {
+        val source = origin(1L, "a", 0)
+        val taskId = downloads.enqueue(1L, "Video 1", "Episode 0", 0, "a", source).getOrThrow()
+        await { downloadTasks.getById(taskId)?.status == DownloadTask.STATUS_COMPLETED }
+        val missing = "${source.substringBeforeLast('/')}/77.aac"
+        cache.removeData(missing)
+        resourceRequests.clear()
+        onMain { online.value = false }
+        history.insert(PlaybackHistoryEntity(
+            videoId = 1L, videoName = "Video 1", videoPic = "", sourceKey = "a", episodeIndex = 0,
+            episodeTitle = "Episode 0", positionMs = 79_000L, durationMs = 122_880L,
+            updatedAt = System.currentTimeMillis(), completed = false
+        ))
+
+        intent(PlayerContract.UiIntent.Load(1L, "a", 0, taskId))
+        await { vm.uiState.value.downloadRepair == PlayerContract.DownloadRepair.Needed }
+        intent(PlayerContract.UiIntent.RepairDownload)
+        await {
+            vm.uiState.value.downloadRepair == PlayerContract.DownloadRepair.Queued &&
+                downloadTasks.getById(taskId)?.status == DownloadTask.STATUS_QUEUED
+        }
+        assertTrue(resourceRequests.isEmpty())
+
+        missingSegmentStatus = 503
+        online.value = true
+        await { vm.uiState.value.downloadRepair == PlayerContract.DownloadRepair.Failed }
+        assertEquals(DownloadTask.STATUS_FAILED, downloadTasks.getById(taskId)?.status)
+        assertTrue(cache.isCached("${source.substringBeforeLast('/')}/76.aac"))
+        assertEquals(setOf("/1/a/0/77.aac"), resourceRequests.keys)
+
+        missingSegmentStatus = null
+        resourceRequests.clear()
+        intent(PlayerContract.UiIntent.RepairDownload)
+        awaitPrepared(1L, "a", 0)
+        onMain { assertTrue(vm.player.currentPosition in 78_900L..82_000L) }
+        assertNull(vm.uiState.value.downloadRepair)
+        assertEquals(DownloadTask.STATUS_COMPLETED, downloadTasks.getById(taskId)?.status)
+        assertEquals(mapOf("/1/a/0/77.aac" to 1), resourceRequests.mapValues { it.value.get() })
+    }
+
+    @Test
+    fun repairedPlaybackStartsOnReturnWhenPreparationFinishedInBackground() = runBlocking {
+        val source = origin(1L, "a", 0)
+        val taskId = downloads.enqueue(1L, "Video 1", "Episode 0", 0, "a", source).getOrThrow()
+        await { downloadTasks.getById(taskId)?.status == DownloadTask.STATUS_COMPLETED }
+        cache.removeData("${source.substringBeforeLast('/')}/119.aac")
+
+        // Gate the final repair request so the download needs no more locks before playback prepares.
+        val segment = Gate()
+        val manifest = Gate()
+        repairSegmentGate = segment
+        intent(PlayerContract.UiIntent.Load(1L, "a", 0, taskId))
+        awaitPrepared(1L, "a", 0)
+        seekPaused(121_900L)
+        await { vm.uiState.value.downloadRepair == PlayerContract.DownloadRepair.Needed }
+        intent(PlayerContract.UiIntent.RepairDownload)
+        try {
+            segment.awaitEntered()
+            val lock = async(Dispatchers.IO) { cache.withResourceLock(source) { runBlocking { manifest.hold() } } }
+            manifest.awaitEntered()
+            segment.release()
+            await { vm.uiState.value.isPreparing }
+            intent(PlayerContract.UiIntent.OnLifecycleStop)
+            manifest.release()
+            lock.await()
+            await { onMain { vm.player.playbackState == Player.STATE_READY } }
+            onMain { assertFalse(vm.player.playWhenReady) }
+            intent(PlayerContract.UiIntent.OnLifecycleStart)
+            await { onMain { vm.player.isPlaying } }
+        } finally {
+            segment.release()
+            manifest.release()
+        }
+    }
+
+    @Test
+    fun expiredMediaAddressRenewsThePlaylistOnceAndResumesAtThePlayhead() = runBlocking {
+        missingSegmentStatus = 403
+        load()
+        val oldMedia = onMain { vm.player.currentMediaItem!!.mediaId }
+        seekPaused(79_000L)
+
+        await {
+            onMain {
+                vm.player.currentMediaItem?.mediaId != oldMedia && vm.player.playbackState == Player.STATE_READY
+            }
+        }
+        assertEquals(1, renewedPlaylists.get())
+        onMain {
+            assertTrue(vm.player.currentPosition in 78_900L..82_000L)
+            assertNull(vm.uiState.value.error)
+        }
+    }
+
+    @After
+    fun tearDown() = runBlocking {
+        if (::biz.isInitialized) biz.releaseGates()
+        if (::store.isInitialized) onMain { store.clear() }
+        if (::ingest.isInitialized) ingest.cancelSession()
+        // Let cancellation handlers and the final checkpoint finish before closing their Room DB.
+        if (::biz.isInitialized) {
+            settle()
+            await { biz.activeWrites.get() == 0 && activeRequests.get() == 0 }
+        }
+        if (::upstream.isInitialized) {
+            upstream.dispatcher.cancelAll()
+            upstream.connectionPool.evictAll()
+        }
+        if (::database.isInitialized) database.close()
+        if (::context.isInitialized) context.cleanUp()
+    }
+
+    @Test
+    fun lateVideoLoadCannotReplaceTheNewVideoOrItsPlayerItem() = runBlocking {
+        val oldLoad = biz.gateLoad(1L)
+        intent(PlayerContract.UiIntent.Load(1L, "a", 0))
+        oldLoad.awaitEntered()
+        load(2L)
+        oldLoad.release()
+        oldLoad.awaitReturned()
+        settle()
+        assertPlayingIdentity(2L, "a", 0)
+    }
+
+    @Test
+    fun lateEpisodeResumeCannotReplaceTheNewEpisode() = runBlocking {
+        load()
+        val oldResume = biz.gateResume(1L, "a", 1)
+        intent(PlayerContract.UiIntent.SelectEpisode(1))
+        oldResume.awaitEntered()
+        intent(PlayerContract.UiIntent.SelectEpisode(2))
+        awaitPrepared(1L, "a", 2)
+        oldResume.release()
+        oldResume.awaitReturned()
+        settle()
+        assertPlayingIdentity(1L, "a", 2)
+    }
+
+    @Test
+    fun lateSourceResumeCannotReplaceTheNewSource() = runBlocking {
+        load()
+        val oldResume = biz.gateResume(1L, "b", 0)
+        intent(PlayerContract.UiIntent.SelectSource("b"))
+        oldResume.awaitEntered()
+        intent(PlayerContract.UiIntent.SelectSource("c"))
+        awaitPrepared(1L, "c", 0)
+        oldResume.release()
+        oldResume.awaitReturned()
+        settle()
+        assertPlayingIdentity(1L, "c", 0)
+    }
+
+    @Test
+    fun lateNextCannotUndoTheMoreRecentPreviousIntent() = runBlocking {
+        load(episode = 1)
+        val oldResume = biz.gateResume(1L, "a", 2)
+        intent(PlayerContract.UiIntent.PlayNext)
+        oldResume.awaitEntered()
+        intent(PlayerContract.UiIntent.PlayPrevious)
+        awaitPrepared(1L, "a", 0)
+        oldResume.release()
+        oldResume.awaitReturned()
+        settle()
+        assertPlayingIdentity(1L, "a", 0)
+    }
+
+    @Test
+    fun selectingAnotherEpisodeSavesTheOldEpisodesFinalClock() = runBlocking {
+        load()
+        seekPaused(60_000L)
+        intent(PlayerContract.UiIntent.SelectEpisode(1))
+        awaitPrepared(1L, "a", 1)
+        await { history.getPlaybackHistory(1L, "a", 0) != null }
+        val saved = history.getPlaybackHistory(1L, "a", 0)!!
+        assertEquals(60_000L, saved.positionMs)
+        assertEquals("Episode 0", saved.episodeTitle)
+        assertFalse(saved.completed)
+        assertNull("The new episode must not inherit the old clock", history.getPlaybackHistory(1L, "a", 1))
+    }
+
+    @Test
+    fun stoppingDuringANewLoadKeepsTheClockBoundToTheActuallyPlayingVideo() = runBlocking {
+        load()
+        seekPaused(60_000L)
+        val pendingLoad = biz.gateLoad(2L)
+        intent(PlayerContract.UiIntent.Load(2L, "a", 0))
+        pendingLoad.awaitEntered()
+        intent(PlayerContract.UiIntent.OnLifecycleStop)
+        await { history.getRecentHistory().isNotEmpty() }
+        val old = history.getPlaybackHistory(1L, "a", 0)
+        assertNotNull("The media still installed in ExoPlayer owns this checkpoint", old)
+        assertEquals(60_000L, old!!.positionMs)
+        assertNull("Requested video has not started playing", history.getPlaybackHistory(2L, "a", 0))
+        pendingLoad.release()
+    }
+
+    @Test
+    fun stoppingWhileCastingPersistsTheRemoteClockInsteadOfThePausedLocalClock() = runBlocking {
+        load()
+        seekPaused(30_000L)
+        startCasting()
+        cast.setPosition(90_000L, 122_880L)
+        withTimeout(TIMEOUT_MS) { vm.uiState.first { it.castState.currentPositionMs == 90_000L } }
+        val write = biz.observeNextWrite()
+        intent(PlayerContract.UiIntent.OnLifecycleStop)
+        withTimeout(TIMEOUT_MS) { write.await() }
+        settle()
+        assertEquals(90_000L, history.getPlaybackHistory(1L, "a", 0)!!.positionMs)
+        assertEquals("Casting must retain ingest while the player is stopped", origin(1L, "a", 0), ingest.activeRoot())
+    }
+
+    @Test
+    fun clearingTheViewModelSavesItsLastClockWithoutAnOnStopEvent() = runBlocking {
+        load()
+        seekPaused(60_000L)
+        val write = biz.observeNextWrite()
+        onMain { store.clear() }
+        withTimeout(TIMEOUT_MS) { write.await() }
+        assertEquals(60_000L, history.getPlaybackHistory(1L, "a", 0)!!.positionMs)
+    }
+
+    @Test
+    fun anOlderBlockedCheckpointCannotOverwritePlaybackCompletion() = runBlocking {
+        load()
+        seekPaused(60_000L)
+        val blockedWrite = biz.gateNextWrite()
+        intent(PlayerContract.UiIntent.OnLifecycleStop)
+        blockedWrite.awaitEntered()
+        val completed = biz.observeCompletion()
+        onMain {
+            vm.player.seekTo(vm.player.duration)
+            vm.player.play()
+        }
+        await { onMain { vm.player.playbackState == Player.STATE_ENDED } }
+        // An ordered writer queues completion behind the blocked checkpoint.
+        settle()
+        blockedWrite.release()
+        blockedWrite.awaitReturned()
+        withTimeout(TIMEOUT_MS) { completed.await() }
+        settle()
+        assertTrue("Late ordinary progress must not reset completed=false", history.getPlaybackHistory(1L, "a", 0)!!.completed)
+    }
+
+    @Test
+    fun restartingACompletedEpisodeSavesTheNewPlaybackAsIncomplete() = runBlocking {
+        load()
+        val completedMediaId = onMain { vm.player.currentMediaItem!!.mediaId }
+        val completion = biz.observeCompletion()
+        onMain {
+            vm.player.seekTo(vm.player.duration)
+            vm.player.play()
+        }
+        await { onMain { vm.player.playbackState == Player.STATE_ENDED } }
+        withTimeout(TIMEOUT_MS) { completion.await() }
+        assertTrue(history.getPlaybackHistory(1L, "a", 0)!!.completed)
+
+        intent(PlayerContract.UiIntent.RestartFromBeginning)
+        awaitPrepared(1L, "a", 0)
+        onMain { vm.player.play() }
+        await { onMain { vm.player.isPlaying } }
+        seekPaused(30_000L)
+        intent(PlayerContract.UiIntent.OnLifecycleStop)
+        await {
+            history.getPlaybackHistory(1L, "a", 0)?.let { it.positionMs == 30_000L && !it.completed } == true
+        }
+        val replay = history.getPlaybackHistory(1L, "a", 0)!!
+        assertEquals(30_000L, replay.positionMs)
+        assertFalse("Replaying the same episode must start a new incomplete history", replay.completed)
+        assertNotEquals("Replay needs a new identity so stale completed-session snapshots remain suppressed",
+            completedMediaId, onMain { vm.player.currentMediaItem!!.mediaId })
+    }
+
+    private suspend fun load(videoId: Long = 1L, episode: Int = 0) {
+        intent(PlayerContract.UiIntent.Load(videoId, "a", episode))
+        awaitPrepared(videoId, "a", episode)
+    }
+
+    private suspend fun awaitPrepared(videoId: Long, source: String, episode: Int) {
+        await {
+            onMain {
+                val state = vm.uiState.value
+                state.videoId == videoId && state.selectedSourceKey == source &&
+                    state.selectedEpisodeIndex == episode && !state.isPreparing &&
+                    vm.player.currentMediaItem?.localConfiguration?.uri?.getQueryParameter("u") == origin(videoId, source, episode) &&
+                    vm.player.playbackState == Player.STATE_READY
+            }
+        }
+        onMain { vm.player.pause() }
+    }
+
+    private suspend fun assertPlayingIdentity(videoId: Long, source: String, episode: Int) = onMain {
+        assertEquals(videoId, vm.uiState.value.videoId)
+        assertEquals(source, vm.uiState.value.selectedSourceKey)
+        assertEquals(episode, vm.uiState.value.selectedEpisodeIndex)
+        assertEquals(origin(videoId, source, episode), vm.uiState.value.currentEpisode?.url)
+        assertEquals(origin(videoId, source, episode), vm.player.currentMediaItem?.localConfiguration?.uri?.getQueryParameter("u"))
+        assertEquals(origin(videoId, source, episode), ingest.activeRoot())
+    }
+
+    private suspend fun seekPaused(positionMs: Long) = onMain {
+        vm.player.pause()
+        vm.player.seekTo(positionMs)
+        assertEquals(positionMs, vm.player.currentPosition)
+        assertTrue("Fixture must have a real HLS duration", vm.player.duration > positionMs)
+    }
+
+    private suspend fun startCasting() {
+        intent(PlayerContract.UiIntent.SelectCastDevice("fixture-device"))
+        withTimeout(TIMEOUT_MS) { vm.uiState.first { it.castState.isCasting } }
+        // Drain the cast-start handler and its initial progress write before arming a write gate.
+        settle()
+    }
+
+    private suspend fun intent(intent: PlayerContract.UiIntent) = onMain { vm.handleIntent(intent) }
+
+    private suspend fun settle() {
+        onMain { }
+        delay(250)
+        onMain { }
+    }
+
+    private suspend fun await(predicate: suspend () -> Boolean) = withTimeout(TIMEOUT_MS) {
+        while (!predicate()) delay(20)
+    }
+
+    private suspend fun <T> onMain(block: () -> T): T = withContext(Dispatchers.Main) { block() }
+
+    /** A late external result can finish even if its request was cancelled. */
+    private class Gate {
+        private val entered = CompletableDeferred<Unit>()
+        private val released = CompletableDeferred<Unit>()
+        private val returned = CompletableDeferred<Unit>()
+
+        suspend fun hold() = withContext(NonCancellable) {
+            entered.complete(Unit)
+            try {
+                released.await()
+            } finally {
+                returned.complete(Unit)
+            }
+        }
+
+        suspend fun awaitEntered() = withTimeout(TIMEOUT_MS) { entered.await() }
+        suspend fun awaitReturned() = withTimeout(TIMEOUT_MS) { returned.await() }
+        fun release() { released.complete(Unit) }
+    }
+
+    /** Room remains real; only method arrival/return is controlled. */
+    private class GatedBizPort(
+        private val history: PlaybackHistoryDao,
+        private val downloadById: suspend (Long) -> DownloadTask?
+    ) : PlayerBizPort {
+        private val loads = ConcurrentHashMap<Long, Gate>()
+        private val resumes = ConcurrentHashMap<String, Gate>()
+        private val gates = mutableListOf<Gate>()
+        private val writeLock = Any()
+        private var nextWriteGate: Gate? = null
+        private var nextWrite: CompletableDeferred<Unit>? = null
+        private var completion: CompletableDeferred<Unit>? = null
+        val activeWrites = AtomicInteger()
+
+        fun gateLoad(id: Long) = Gate().also { loads[id] = it; gates += it }
+        fun gateResume(id: Long, source: String, episode: Int) = Gate().also {
+            resumes["$id:$source:$episode"] = it
+            gates += it
+        }
+        fun gateNextWrite() = Gate().also {
+            synchronized(writeLock) { nextWriteGate = it }
+            gates += it
+        }
+        fun observeNextWrite() = CompletableDeferred<Unit>().also { synchronized(writeLock) { nextWrite = it } }
+        fun observeCompletion() = CompletableDeferred<Unit>().also { synchronized(writeLock) { completion = it } }
+        fun releaseGates() = gates.forEach { it.release() }
+
+        override suspend fun loadVideo(videoId: Long): Result<Video> {
+            loads.remove(videoId)?.hold()
+            return Result.success(video(videoId))
+        }
+
+        override suspend fun loadDownload(taskId: Long): DownloadTask? = downloadById(taskId)
+
+        override suspend fun loadSavedProgress(videoId: Long, sourceKey: String, episodeIndex: Int): PlaybackProgress? {
+            resumes.remove("$videoId:$sourceKey:$episodeIndex")?.hold()
+            return history.getPlaybackHistory(videoId, sourceKey, episodeIndex)?.let {
+                PlaybackProgress(it.positionMs, it.durationMs)
+            }
+        }
+
+        override suspend fun saveProgress(
+            videoId: Long, videoName: String, videoPic: String, sourceKey: String,
+            episodeIndex: Int, episodeTitle: String, positionMs: Long, durationMs: Long, originalPositionMs: Long?
+        ) {
+            val (gate, observer) = synchronized(writeLock) {
+                (nextWriteGate to nextWrite).also { nextWriteGate = null; nextWrite = null }
+            }
+            activeWrites.incrementAndGet()
+            try {
+                gate?.hold()
+                history.insert(PlaybackHistoryEntity(
+                    videoId = videoId, videoName = videoName, videoPic = videoPic,
+                    sourceKey = sourceKey, episodeIndex = episodeIndex, episodeTitle = episodeTitle,
+                    positionMs = positionMs, durationMs = durationMs, updatedAt = System.currentTimeMillis(), completed = false
+                ))
+                observer?.complete(Unit)
+            } finally {
+                activeWrites.decrementAndGet()
+            }
+        }
+
+        override suspend fun markProgressCompleted(videoId: Long, sourceKey: String, episodeIndex: Int) {
+            activeWrites.incrementAndGet()
+            try {
+                history.markCompleted(videoId, sourceKey, episodeIndex, System.currentTimeMillis())
+                synchronized(writeLock) { completion?.complete(Unit) }
+            } finally {
+                activeWrites.decrementAndGet()
+            }
+        }
+
+        override suspend fun loadPlayerSettings() = PlayerSettings(autoPlayNextEnabled = false)
+        override suspend fun savePlayerSettings(settings: PlayerSettings) = Unit
+    }
+
+    private class FixtureCastController : CastController {
+        override val state = MutableStateFlow(CastState())
+        override suspend fun startDiscovery(timeoutMs: Long) = Unit
+        override suspend fun cast(deviceId: String, media: CastMedia): Result<Unit> {
+            state.value = state.value.copy(
+                connectedDevice = CastDevice(deviceId, "Fixture TV"),
+                isCasting = true, isPlaying = true,
+                currentPositionMs = media.positionMs, durationMs = media.durationMs
+            )
+            return Result.success(Unit)
+        }
+        fun setPosition(positionMs: Long, durationMs: Long) {
+            state.value = state.value.copy(currentPositionMs = positionMs, durationMs = durationMs)
+        }
+        override suspend fun refreshPlaybackPosition() = Result.success(Unit)
+        override suspend fun play() = Result.success(Unit)
+        override suspend fun pause() = Result.success(Unit)
+        override suspend fun seekTo(positionMs: Long): Result<Unit> {
+            state.value = state.value.copy(currentPositionMs = positionMs)
+            return Result.success(Unit)
+        }
+        override suspend fun stopCasting(): Result<Long?> {
+            val position = state.value.currentPositionMs
+            state.value = CastState()
+            return Result.success(position)
+        }
+        override fun release() { state.value = CastState() }
+    }
+
+    private class IsolatedContext(base: Context) : ContextWrapper(base) {
+        private val root = File(base.cacheDir, "player-switching-${UUID.randomUUID()}").also { check(it.mkdirs()) }
+        private val preferences = mutableSetOf<String>()
+        override fun getApplicationContext(): Context = this
+        override fun getCacheDir(): File = File(root, "cache").also { it.mkdirs() }
+        override fun getNoBackupFilesDir(): File = File(root, "no-backup").also { it.mkdirs() }
+        override fun getFilesDir(): File = File(root, "files").also { it.mkdirs() }
+        @Synchronized
+        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+            val isolatedName = "${root.name}_$name"
+            preferences += isolatedName
+            return baseContext.getSharedPreferences(isolatedName, mode)
+        }
+        fun cleanUp() {
+            preferences.forEach { baseContext.deleteSharedPreferences(it) }
+            check(root.deleteRecursively())
+        }
+    }
+
+    private companion object {
+        const val TIMEOUT_MS = 15_000L
+        fun origin(id: Long, source: String, episode: Int) = "https://switching.invalid/$id/$source/$episode/index.m3u8"
+        fun video(id: Long) = Video(
+            id = id, name = "Video $id", pic = "", picThumb = null, actor = null, director = null,
+            content = null, area = null, year = null, typeId = null, typeName = null,
+            playFrom = "a\$\$\$b\$\$\$c",
+            playUrl = listOf("a", "b", "c").joinToString("\$\$\$") { source ->
+                (0..2).joinToString("#") { episode -> "Episode $episode\$${origin(id, source, episode)}" }
+            }, total = 3
+        )
+
+        // 48 AAC-LC ADTS frames at 48 kHz = 1.024 seconds of silence per segment.
+        // Generated locally with ffmpeg; keep the first 48 complete frames (28 + 47 * 11 bytes).
+        // Actual decodable audio gives ExoPlayer a real clock.
+        val SILENT_AAC: ByteArray = Base64.decode(
+            "//FMQAOf/N4CAExhdmM2My4yNC4xMDAAAABADv/xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgB//xTEABf/wAACAH//FMQAF//AAAIAf/8UxAAX/8AAAgBw==",
+            Base64.DEFAULT
+        ).copyOf(545)
+        val PLAYLIST = buildString {
+            append("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n")
+            repeat(120) { append("#EXTINF:1.024,\n$it.aac\n") }
+            append("#EXT-X-ENDLIST\n")
+        }
+    }
+}

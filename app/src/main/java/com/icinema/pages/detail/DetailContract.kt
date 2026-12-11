@@ -18,7 +18,9 @@ object DetailContract {
         val castState: CastState = CastState(),
         val isCastSheetVisible: Boolean = false,
         val pendingCastSourceKey: String? = null,
-        val pendingCastEpisodeIndex: Int? = null
+        val pendingCastEpisodeIndex: Int? = null,
+        val isOffline: Boolean = false,
+        val showingSavedDetails: Boolean = false
     )
 
     sealed interface UiIntent {
@@ -57,13 +59,15 @@ object DetailContract {
             val preferredRange: Int,
             val isFavorite: Boolean,
             val hasPlaybackHistory: Boolean,
-            val restoredByFallback: Boolean
+            val restoredByFallback: Boolean,
+            val fromCache: Boolean = false
         ) : Mutation
 
         data class LoadFailed(
             val videoId: Long,
             val message: String
         ) : Mutation
+        data class NetworkChanged(val isOffline: Boolean) : Mutation
 
         data class PlaySourceChanged(val source: String) : Mutation
         data class RangeChanged(val range: Int) : Mutation

@@ -347,10 +347,9 @@ private fun BuiltInAdFilterRulesCard(modifier: Modifier = Modifier) {
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = "• L1 按清单顺序全量下载 TS（含广告，保障 CDN 顺序链）\n" +
-                    "• 识别主路径：TS 内容指纹（sha256+长度），跨清单/跨 URL 有效\n" +
-                    "• 辅路径：相同 URL（去 query）/ known URL；关闭的规则不参与\n" +
-                    "• L2 只下发干净 playlist；广告字节可丢弃",
+                text = "• 优先按内容指纹识别相同广告，可跨清单、跨地址匹配\n" +
+                    "• 仅按地址设置的规则只对该清单生效；关闭规则后，重新播放可恢复尚有缓存或可联网获取的片段\n" +
+                    "• 播放中新识别的广告尝试跳过；下次打开时，兼容的清单会直接去掉已知广告",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -556,7 +555,7 @@ private fun HlsAdRuleEditorDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "标记后优先写内容指纹（跨清单）；URL 仅辅助。广告仍会顺序下载识别，但不进入播放清单。",
+                    text = "标记时优先保存内容指纹；只有能准确定位当前分片时，才会按此时间轴跳过。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

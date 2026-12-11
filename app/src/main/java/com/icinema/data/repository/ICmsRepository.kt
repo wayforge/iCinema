@@ -17,6 +17,7 @@ interface ICmsRepository {
     ): Result<List<Video>>
 
     suspend fun getVideoDetail(videoId: Long): Result<Video>
+    suspend fun getCachedVideoDetail(videoId: Long): Video? = null
 
     suspend fun searchVideo(
         keyword: String,
@@ -58,6 +59,8 @@ interface ICmsRepository {
     suspend fun enqueueDownload(videoId: Long, videoName: String, episodeTitle: String): Result<Unit>
 
     suspend fun getDownloadTasks(): Result<List<DownloadTask>>
+    suspend fun getDownloadTask(id: Long): DownloadTask? = null
+    suspend fun getDownloadedEpisode(videoId: Long, sourceKey: String, episodeIndex: Int): DownloadTask? = null
 
     suspend fun updateDownloadTask(id: Long, progress: Int, status: String): Result<Unit>
 }

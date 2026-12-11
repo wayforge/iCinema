@@ -1,0 +1,61 @@
+<h2>iCinema 启动标志方向</h2>
+<p class="subtitle">三种醒目的标志构思；每张卡片都展示完整 Logo 和「Logo 变形 → 首页」的动画节奏。点击你最有感觉的一款，也可以选多个混搭。</p>
+
+<div class="cards">
+  <div class="card" data-choice="reel" onclick="toggleSelect(this)">
+    <div class="card-image" style="background:#090b10;padding:28px;min-height:330px;display:flex;flex-direction:column;justify-content:space-between;color:white">
+      <div style="display:flex;align-items:center;justify-content:center;flex:1">
+        <svg viewBox="0 0 180 180" width="176" height="176" aria-label="聚光胶片标志">
+          <defs><linearGradient id="reel" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#72f0db"/><stop offset="1" stop-color="#5e8cff"/></linearGradient><filter id="glow"><feGaussianBlur stdDeviation="8" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+          <circle cx="90" cy="90" r="64" fill="none" stroke="url(#reel)" stroke-width="14" stroke-dasharray="324 78" stroke-linecap="round" transform="rotate(-42 90 90)" filter="url(#glow)"/>
+          <path d="M76 57 L76 123 L132 90 Z" fill="white"/>
+          <circle cx="90" cy="90" r="78" fill="none" stroke="#ffffff" stroke-opacity=".11" stroke-width="1"/>
+        </svg>
+      </div>
+      <div style="text-align:center"><div style="font-size:23px;font-weight:750;letter-spacing:5px">iCINEMA</div><div style="font-size:11px;letter-spacing:3px;color:#9da8bb;margin-top:6px">YOUR NEXT SCENE</div></div>
+      <div style="border-top:1px solid #26303d;padding-top:14px;margin-top:20px;font-size:12px;color:#bdc8d8;line-height:1.7"><b style="color:#72f0db">变形：</b>光环收束成 C，播放键掠过成为首页焦点卡的播放按钮。<br><b style="color:#72f0db">气质：</b>影院、光影、科技感最强。</div>
+    </div>
+    <div class="card-body"><h3>01 · 聚光胶片</h3><p>沿用现有 C 环和播放键，增强光圈层次与青蓝霓虹。改动连续，容易从旧图标升级为品牌符号。</p></div>
+  </div>
+
+  <div class="card" data-choice="frame" onclick="toggleSelect(this)">
+    <div class="card-image" style="background:#101010;padding:28px;min-height:330px;display:flex;flex-direction:column;justify-content:space-between;color:white">
+      <div style="display:flex;align-items:center;justify-content:center;flex:1">
+        <svg viewBox="0 0 180 180" width="176" height="176" aria-label="取景框标志">
+          <defs><linearGradient id="frame" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#ffe08b"/><stop offset="1" stop-color="#ff865e"/></linearGradient></defs>
+          <path d="M56 22H32a10 10 0 0 0-10 10v24M124 22h24a10 10 0 0 1 10 10v24M22 124v24a10 10 0 0 0 10 10h24M158 124v24a10 10 0 0 1-10 10h-24" fill="none" stroke="url(#frame)" stroke-width="12" stroke-linecap="round"/>
+          <circle cx="90" cy="90" r="43" fill="none" stroke="#fff" stroke-opacity=".3" stroke-width="2"/>
+          <path d="M77 61 L77 119 L125 90 Z" fill="#ffe08b"/>
+          <circle cx="136" cy="44" r="7" fill="#ff685e"/>
+        </svg>
+      </div>
+      <div style="text-align:center"><div style="font-size:23px;font-weight:750;letter-spacing:5px">iCINEMA</div><div style="font-size:11px;letter-spacing:3px;color:#aaa;margin-top:6px">A STORY IN EVERY FRAME</div></div>
+      <div style="border-top:1px solid #303030;padding-top:14px;margin-top:20px;font-size:12px;color:#c7c2b8;line-height:1.7"><b style="color:#ffcf70">变形：</b>取景角向外展开，变成首页海报网格；中央播放键落入推荐影片。<br><b style="color:#ffcf70">气质：</b>电影叙事感、经典、适配海报内容。</div>
+    </div>
+    <div class="card-body"><h3>02 · 电影取景框</h3><p>用四角取景框建立更独特的外轮廓，播放键直接表达观看。暖金点色，与深色影院界面形成对比。</p></div>
+  </div>
+
+  <div class="card" data-choice="portal" onclick="toggleSelect(this)">
+    <div class="card-image" style="background:radial-gradient(ellipse at 50% 45%,#292052 0,#11101d 46%,#08090f 100%);padding:28px;min-height:330px;display:flex;flex-direction:column;justify-content:space-between;color:white">
+      <div style="display:flex;align-items:center;justify-content:center;flex:1">
+        <svg viewBox="0 0 180 180" width="176" height="176" aria-label="银幕之门标志">
+          <defs><linearGradient id="portal" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#cf9cff"/><stop offset=".55" stop-color="#8d83ff"/><stop offset="1" stop-color="#68dcff"/></linearGradient><filter id="portalGlow"><feGaussianBlur stdDeviation="9" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+          <path d="M91 23 C56 23 35 48 35 90 C35 132 56 157 91 157 C121 157 142 140 150 112" fill="none" stroke="url(#portal)" stroke-width="14" stroke-linecap="round" filter="url(#portalGlow)"/>
+          <path d="M78 62 L78 118 L126 90 Z" fill="#fff"/>
+          <path d="M26 90h15M139 56l12-9M139 124l12 9" stroke="#fff" stroke-opacity=".7" stroke-width="3" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div style="text-align:center"><div style="font-size:23px;font-weight:750;letter-spacing:5px">iCINEMA</div><div style="font-size:11px;letter-spacing:3px;color:#b6a9d6;margin-top:6px">STEP INTO THE STORY</div></div>
+      <div style="border-top:1px solid #37304f;padding-top:14px;margin-top:20px;font-size:12px;color:#c5bfd5;line-height:1.7"><b style="color:#c99cff">变形：</b>光环旋开成一道银幕门，镜头推入后展开首页。<br><b style="color:#c99cff">气质：</b>奇幻、沉浸、开场仪式感最明显。</div>
+    </div>
+    <div class="card-body"><h3>03 · 银幕之门</h3><p>把 C 形负空间变成通往影像世界的入口。最有启动仪式感，但和现有图标差异也最大。</p></div>
+  </div>
+</div>
+
+<div class="mockup" style="margin-top:22px"><div class="mockup-header">动画节奏草图 · 约 1.4 秒</div><div class="mockup-body" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;text-align:center">
+  <div style="flex:1;min-width:130px;padding:16px"><div style="font-size:30px">✦</div><b>0.0–0.35s</b><div style="color:#9da8bb;font-size:13px;margin-top:6px">标志亮起<br>形成第一眼记忆</div></div><div style="color:#657086">→</div>
+  <div style="flex:1;min-width:130px;padding:16px"><div style="font-size:30px">◉ ▶</div><b>0.35–0.95s</b><div style="color:#9da8bb;font-size:13px;margin-top:6px">图形旋转/展开<br>过渡到首页元素</div></div><div style="color:#657086">→</div>
+  <div style="flex:1;min-width:130px;padding:16px"><div style="font-size:30px">▦</div><b>0.95–1.4s</b><div style="color:#9da8bb;font-size:13px;margin-top:6px">首页内容显现<br>动画不阻塞进入</div></div>
+</div></div>
+
+<p class="subtitle" style="margin-top:18px">点选卡片记录偏好。也可以回复编号，或告诉我喜欢某个图形但想换配色、材质或动效。</p>

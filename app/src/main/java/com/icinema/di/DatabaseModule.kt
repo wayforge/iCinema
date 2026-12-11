@@ -3,6 +3,7 @@ package com.icinema.di
 import android.content.Context
 import androidx.room.Room
 import com.icinema.data.local.AppDatabase
+import com.icinema.data.local.legacyMigrations
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -21,7 +22,7 @@ object DatabaseModule {
             context,
             AppDatabase::class.java,
             "icinema_database"
-        ).fallbackToDestructiveMigration().build()
+        ).addMigrations(*legacyMigrations).build()
     }
 
     @Provides

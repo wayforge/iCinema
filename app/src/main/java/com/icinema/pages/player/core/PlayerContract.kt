@@ -14,6 +14,8 @@ object PlayerContract {
         CastDevices
     }
 
+    enum class DownloadRepair { Needed, Queued, Downloading, Failed, Ready }
+
     /** High-frequency playback clock — subscribe only where the scrubber/time labels need it. */
     data class ProgressUi(
         val positionMs: Long = 0L,
@@ -49,14 +51,19 @@ object PlayerContract {
         val castState: CastState = CastState(),
         /** In-player center toast (e.g. ad skip); cleared by DismissPlayerToast. */
         val playerToast: String? = null,
-        val playerToastToken: Long = 0L
-    )
+        val playerToastToken: Long = 0L,
+        val isOffline: Boolean = false,
+        val downloadRepair: DownloadRepair? = null
+    ) {
+        val downloadNeedsRepair: Boolean get() = downloadRepair != null
+    }
 
     sealed interface UiIntent {
         data class Load(
             val videoId: Long,
             val sourceKey: String?,
-            val episodeIndex: Int
+            val episodeIndex: Int,
+            val downloadTaskId: Long? = null
         ) : UiIntent
 
         data object TogglePlayPause : UiIntent
@@ -68,6 +75,7 @@ object PlayerContract {
         data object PlayNext : UiIntent
         data object PlayPrevious : UiIntent
         data object Retry : UiIntent
+        data object RepairDownload : UiIntent
         data object ToggleControls : UiIntent
         data class SetControlsVisible(val visible: Boolean) : UiIntent
         data class OpenSheet(val mode: SheetMode) : UiIntent
@@ -115,6 +123,7 @@ object PlayerContract {
         ) : Mutation
 
         data class LoadFailed(val message: String) : Mutation
+        data class NetworkChanged(val isOffline: Boolean) : Mutation
         data class SourceSelected(
             val sourceKey: String,
             val episodeIndex: Int,
@@ -146,6 +155,7 @@ object PlayerContract {
             val message: String?,
             val detail: String? = null
         ) : Mutation
+        data class DownloadRepairChanged(val repair: DownloadRepair?) : Mutation
         data class ResumePositionChanged(val positionMs: Long?) : Mutation
         data class SettingsLoaded(
             val playbackSpeed: Float,

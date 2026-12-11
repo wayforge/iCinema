@@ -70,6 +70,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -221,7 +224,7 @@ internal fun PlayerSurfaceSection(
                 .padding(top = 56.dp)
         )
 
-        if (chrome.resumePositionMs != null) {
+        if (chrome.resumePositionMs != null && chrome.downloadRepair == null) {
             ResumePrompt(
                 positionMs = chrome.resumePositionMs,
                 onContinue = { latestOnIntent(PlayerContract.UiIntent.AcceptResume) },
@@ -232,11 +235,21 @@ internal fun PlayerSurfaceSection(
             )
         }
 
-        if (!chrome.isLoading && chrome.error != null) {
+        val downloadRepair = chrome.downloadRepair
+        if (!chrome.isLoading && downloadRepair != null) {
+            DownloadRepairCard(
+                repair = downloadRepair,
+                isOffline = chrome.isOffline,
+                onRepair = { latestOnIntent(PlayerContract.UiIntent.RepairDownload) },
+                onBack = onBackClick,
+                modifier = Modifier.align(Alignment.Center).padding(24.dp)
+            )
+        } else if (!chrome.isLoading && chrome.error != null) {
             PlayerErrorCard(
                 message = chrome.error,
-                onRetry = { latestOnIntent(PlayerContract.UiIntent.Retry) },
-                onShowDetails = chrome.errorDetail?.let { { showErrorDetails = true } },
+                onRetry = if (chrome.isOffline) null
+                    else ({ latestOnIntent(PlayerContract.UiIntent.Retry) }),
+                onShowDetails = chrome.errorDetail?.takeUnless { chrome.isOffline }?.let { { showErrorDetails = true } },
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(24.dp)
@@ -394,9 +407,50 @@ private fun PreviewPlayerPlaceholder(modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun DownloadRepairCard(
+    repair: PlayerContract.DownloadRepair,
+    isOffline: Boolean,
+    onRepair: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val message = when (repair) {
+        PlayerContract.DownloadRepair.Needed -> "这集的本地下载不完整。联网后可恢复，已下载的部分会保留。"
+        PlayerContract.DownloadRepair.Queued -> if (isOffline) "已排队，联网后会恢复下载。你可以先返回。"
+            else "已加入下载队列。你可以先返回。"
+        PlayerContract.DownloadRepair.Downloading -> "正在恢复离线播放。你可以先返回，下载会继续。"
+        PlayerContract.DownloadRepair.Failed -> "暂时无法恢复这集的离线播放。已下载的部分会保留，可以稍后再试。"
+        PlayerContract.DownloadRepair.Ready -> "下载已恢复，正在继续播放。"
+    }
+    Surface(
+        modifier = modifier.widthIn(max = 400.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = message,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+            )
+            if (repair == PlayerContract.DownloadRepair.Needed || repair == PlayerContract.DownloadRepair.Failed) {
+                Button(onClick = onRepair) {
+                    Text(if (isOffline) "联网后恢复" else "恢复离线播放")
+                }
+            }
+            TextButton(onClick = onBack) { Text("返回下载管理") }
+        }
+    }
+}
+
+@Composable
 private fun PlayerErrorCard(
     message: String,
-    onRetry: () -> Unit,
+    onRetry: (() -> Unit)?,
     onShowDetails: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
@@ -417,10 +471,12 @@ private fun PlayerErrorCard(
                 textAlign = TextAlign.Center
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onRetry) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("重试")
+                if (onRetry != null) {
+                    Button(onClick = onRetry) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("重试")
+                    }
                 }
                 if (onShowDetails != null) {
                     TextButton(onClick = onShowDetails) {

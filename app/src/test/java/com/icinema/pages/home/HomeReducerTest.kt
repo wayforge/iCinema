@@ -12,6 +12,62 @@ class HomeReducerTest {
     private val reducer = HomeReducer()
 
     @Test
+    fun offlineSearchDoesNotReuseResultsFromADifferentKeyword() {
+        val first = reducer.reduce(HomeContract.UiState(), HomeContract.Mutation.SearchLoadStarted(1, "影片A"))
+        val restored = reducer.reduce(first, HomeContract.Mutation.SearchResultsRestored(listOf(sampleVideo(42)), "影片A"))
+        val second = reducer.reduce(restored, HomeContract.Mutation.SearchLoadStarted(1, "影片B"))
+        val failed = reducer.reduce(second, HomeContract.Mutation.SearchLoadFailed("offline", "影片B"))
+
+        assertTrue(failed.searchState.results.videos.isEmpty())
+        assertFalse(failed.searchState.results.showingPreviousLatestVideos)
+    }
+
+    @Test
+    fun latestSnapshotIsVisibleDuringRefreshAndRetainedOnFailure() {
+        val videos = listOf(sampleVideo(42))
+        val loading = reducer.reduce(HomeContract.UiState(), HomeContract.Mutation.DiscoverLoadStarted(1, false, null))
+        val restored = reducer.reduce(loading, HomeContract.Mutation.LatestVideosRestored(videos))
+
+        assertTrue(restored.discoverState.isBackgroundLoading)
+        assertFalse(restored.discoverState.isLoading)
+        assertEquals(videos, restored.discoverState.videos)
+
+        val failed = reducer.reduce(restored, HomeContract.Mutation.DiscoverLoadFailed("network", null, page = 1))
+        assertEquals(videos, failed.discoverState.videos)
+        assertTrue(failed.discoverState.showingPreviousLatestVideos)
+        assertFalse(failed.discoverState.isBackgroundLoading)
+    }
+
+    @Test
+    fun successfulEmptyLatestPageClearsThePreviousCardsAndError() {
+        val restored = reducer.reduce(HomeContract.UiState(), HomeContract.Mutation.LatestVideosRestored(listOf(sampleVideo(42))))
+        val failed = reducer.reduce(restored, HomeContract.Mutation.DiscoverLoadFailed("network", null, page = 1))
+        val refreshed = reducer.reduce(failed, HomeContract.Mutation.DiscoverLoadSucceeded(emptyList(), 1, null))
+
+        assertTrue(refreshed.discoverState.videos.isEmpty())
+        assertFalse(refreshed.discoverState.showingPreviousLatestVideos)
+        assertNull(refreshed.discoverState.error)
+    }
+
+    @Test
+    fun latestFailureWithoutAnySnapshotUsesTheRegularError() {
+        val failed = reducer.reduce(HomeContract.UiState(), HomeContract.Mutation.DiscoverLoadFailed("network", null, page = 1))
+
+        assertEquals("network", failed.discoverState.error)
+        assertFalse(failed.discoverState.showingPreviousLatestVideos)
+    }
+
+    @Test
+    fun restoredEmptyPageIsStillTheLastSuccessfulResultWhenOffline() {
+        val loading = reducer.reduce(HomeContract.UiState(), HomeContract.Mutation.DiscoverLoadStarted(1, false, null))
+        val restored = reducer.reduce(loading, HomeContract.Mutation.LatestVideosRestored(emptyList()))
+        val failed = reducer.reduce(restored, HomeContract.Mutation.DiscoverLoadFailed("network", null, page = 1))
+
+        assertTrue(failed.discoverState.videos.isEmpty())
+        assertTrue(failed.discoverState.showingPreviousLatestVideos)
+    }
+
+    @Test
     fun discoverFirstLoadStartedCreatesCategoryLoadingState() {
         val next = reducer.reduce(
             current = HomeContract.UiState(),

@@ -21,8 +21,23 @@ interface DownloadTaskDao {
     @Query("SELECT * FROM download_task WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): DownloadTaskEntity?
 
+    @Query("SELECT * FROM download_task WHERE videoId = :videoId AND sourceKey = :sourceKey AND episodeIndex = :episodeIndex AND status = 'completed' ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun getCompletedEpisode(videoId: Long, sourceKey: String, episodeIndex: Int): DownloadTaskEntity?
+
     @Query("SELECT * FROM download_task WHERE sourceUrl = :sourceUrl LIMIT 1")
     suspend fun getBySourceUrl(sourceUrl: String): DownloadTaskEntity?
+
+    @Query("UPDATE download_task SET status = 'paused', updatedAt = :updatedAt WHERE status IN ('running', 'queued')")
+    suspend fun pauseInterruptedTasks(updatedAt: Long)
+
+    @Query("UPDATE download_task SET status = 'queued', errorMessage = NULL, updatedAt = :updatedAt WHERE id = :id AND status = 'running'")
+    suspend fun queueIfRunning(id: Long, updatedAt: Long): Int
+
+    @Query("UPDATE download_task SET status = :status, errorMessage = NULL, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateStatus(id: Long, status: String, updatedAt: Long)
+
+    @Query("UPDATE download_task SET status = 'needs_repair', progress = 0, updatedAt = :updatedAt WHERE id = :id AND status = 'completed'")
+    suspend fun markOfflineCopyMissing(id: Long, updatedAt: Long)
 
     @Query(
         """
@@ -35,7 +50,7 @@ interface DownloadTaskDao {
             adSegmentsRemoved = :adSegmentsRemoved,
             errorMessage = :errorMessage,
             updatedAt = :updatedAt
-        WHERE id = :id
+        WHERE id = :id AND (:onlyIfRunning = 0 OR status = 'running')
         """
     )
     suspend fun updateProgress(
@@ -47,7 +62,8 @@ interface DownloadTaskDao {
         adSegmentsDetected: Int,
         adSegmentsRemoved: Int,
         errorMessage: String?,
-        updatedAt: Long
+        updatedAt: Long,
+        onlyIfRunning: Boolean = false
     )
 
     @Query("DELETE FROM download_task WHERE id = :id")

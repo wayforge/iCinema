@@ -1,7 +1,10 @@
 package com.icinema.pages.player.core.hls
 
+import com.icinema.data.network.NetworkStatus
+
 import android.util.Log
 import java.io.FileInputStream
+import java.io.FilterOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
@@ -14,6 +17,7 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToLong
@@ -26,7 +30,7 @@ import okhttp3.Request
 
 /**
  * L2: serve clean playlists/TS for local playback and cast.
- * No ad rule matching here — reads L1 ingest ad set only.
+ * The manifest decides which segments are visible; all advertised resources remain readable.
  */
 @Singleton
 class HlsDeliveryProxy @Inject constructor(
@@ -34,13 +38,14 @@ class HlsDeliveryProxy @Inject constructor(
     private val manifestRewriter: HlsManifestRewriter,
     private val cache: HlsPersistentCache,
     private val adRuleStore: HlsAdRuleStore,
-    private val ingestEngine: HlsIngestEngine
+    private val ingestEngine: HlsIngestEngine,
+    private val network: NetworkStatus
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
     private val accessTokenLock = Any()
     private val lanAccessTokens = mutableMapOf<String, Long>()
-    private val recentResources = ArrayDeque<RecentHlsResource>()
+    private val playbackManifests = LinkedHashMap<String, PlaybackManifests>(16, 0.75f, true)
     private var serverSocket: ServerSocket? = null
     private var port: Int = 0
 
@@ -49,7 +54,8 @@ class HlsDeliveryProxy @Inject constructor(
         type: HlsProxyResourceType,
         target: HlsProxyTarget,
         parentPlaylistUrl: String? = null,
-        accessToken: String? = null
+        accessToken: String? = null,
+        playbackSession: String? = null
     ): String {
         ensureStarted()
         val host = when (target) {
@@ -65,12 +71,24 @@ class HlsDeliveryProxy @Inject constructor(
             if (!parentPlaylistUrl.isNullOrBlank()) {
                 append("&p=").append(URLEncoder.encode(parentPlaylistUrl, Charsets.UTF_8.name()))
             }
+            if (playbackSession != null) append("&session=").append(playbackSession)
             if (target == HlsProxyTarget.Lan) {
                 append("&").append(ACCESS_TOKEN_QUERY).append("=")
                     .append(accessToken ?: issueLanAccessToken())
             }
         }
         return "http://$host:$port$path?$query"
+    }
+
+    internal fun playbackUrl(originUrl: String, target: HlsProxyTarget, timeline: HlsPlaybackTimeline?,
+                             refreshChildren: Boolean, offline: Boolean, downloadOnly: Boolean = false): String {
+        val session = UUID.randomUUID().toString()
+        synchronized(playbackManifests) {
+            playbackManifests[session] = PlaybackManifests(timeline, refreshChildren, offline, downloadOnly,
+                ingestEngine.currentGeneration())
+            if (playbackManifests.size > 32) playbackManifests.remove(playbackManifests.keys.first())
+        }
+        return proxyUrl(originUrl, HlsProxyResourceType.Manifest, target, playbackSession = session)
     }
 
     fun resourceUrl(originUrl: String, target: HlsProxyTarget): String {
@@ -87,6 +105,9 @@ class HlsDeliveryProxy @Inject constructor(
         segmentUrl: String,
         target: HlsProxyTarget = HlsProxyTarget.Loopback
     ): String {
+        if (!network.online.value && !cache.isCached(segmentUrl)) {
+            error("此片段没有保存在本机，联网后可查看")
+        }
         val fingerprint = ensureSegmentFingerprint(segmentUrl)
         val matched = adRuleStore.matchingAdRules(
             playlistUrl = playlistUrl,
@@ -106,23 +127,24 @@ class HlsDeliveryProxy @Inject constructor(
         originUrl: String,
         playbackPositionMs: Long,
         videoTitle: String,
-        episodeTitle: String
+        episodeTitle: String,
+        timeline: HlsPlaybackTimeline? = null
     ): Result<MarkedHlsAdSegment> {
         return runCatching {
-            val target = resolveCurrentResource(originUrl, playbackPositionMs)
+            val target = (if (timeline != null) {
+                ingestEngine.resolveSegment(originUrl, playbackPositionMs, timeline)
+            } else ingestEngine.resolveSegment(originUrl, playbackPositionMs))
                 ?: throw IllegalStateException("还没有捕获到当前播放片段，请播放几秒后再标记")
-            val fingerprint = ensureSegmentFingerprint(target.url)
+            val segment = target.segment
+            val fingerprint = ensureSegmentFingerprint(segment.url)
             val rule = adRuleStore.upsertMarkedSegment(
                 playlistUrl = target.playlistUrl,
-                segmentUrl = target.url,
-                durationSeconds = target.durationSeconds,
+                segmentUrl = segment.url,
+                durationSeconds = segment.durationSeconds,
                 contentFingerprint = fingerprint,
                 videoTitle = videoTitle,
                 episodeTitle = episodeTitle
             )
-            ingestEngine.markSegmentAsAd(target.playlistUrl, target.url)
-            ingestEngine.classifyCachedSegment(target.playlistUrl, target.url)
-            cache.removeData(target.url)
             val shortHash = rule.contentSha256?.take(8)
             val message = when {
                 shortHash != null ->
@@ -135,22 +157,26 @@ class HlsDeliveryProxy @Inject constructor(
             MarkedHlsAdSegment(
                 rule = rule,
                 message = message,
-                segmentEndPositionMs = target.endPositionMs(playbackPositionMs)
+                segmentEndPositionMs = segment.durationSeconds?.let { duration ->
+                    segment.startSeconds?.let { ((it + duration) * 1000).roundToLong() }
+                }
             )
         }
     }
 
-    private fun ensureSegmentFingerprint(segmentUrl: String): HlsContentFingerprint? {
-        cache.contentFingerprint(segmentUrl)?.let { return it }
-        return runCatching {
+    private fun ensureSegmentFingerprint(segmentUrl: String): HlsContentFingerprint? = cache.withResourceLock(segmentUrl) {
+        cache.contentFingerprint(segmentUrl)?.let { return@withResourceLock it }
+        if (!network.online.value) return@withResourceLock null
+        runCatching {
             val request = Request.Builder().url(segmentUrl).get().build()
             okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
+                if (response.code != 200) return@use null
                 val body = response.body ?: return@use null
                 cache.writeFromStream(
                     url = segmentUrl,
                     contentType = body.contentType()?.toString(),
-                    input = body.byteStream()
+                    input = body.byteStream(),
+                    expectedLength = body.contentLength().takeIf { it >= 0 }
                 )
             }
             cache.contentFingerprint(segmentUrl)
@@ -197,10 +223,11 @@ class HlsDeliveryProxy @Inject constructor(
                 input = client.getInputStream(),
                 isLoopbackClient = client.inetAddress.isLoopbackAddress
             ) ?: return
+            val output = ResponseOutput(client.getOutputStream())
             runCatching {
                 if (request.target == HlsProxyTarget.Lan && !isValidLanAccessToken(request.query[ACCESS_TOKEN_QUERY])) {
                     writeTextResponse(
-                        output = client.getOutputStream(),
+                        output = output,
                         statusCode = 403,
                         contentType = "text/plain",
                         body = "Forbidden",
@@ -209,16 +236,17 @@ class HlsDeliveryProxy @Inject constructor(
                     return@runCatching
                 }
                 when (request.path) {
-                    MANIFEST_PATH -> serveManifest(client, request)
-                    RESOURCE_PATH -> serveResource(client, request)
-                    else -> writeTextResponse(client.getOutputStream(), 404, "text/plain", "Not found", request.method == "HEAD")
+                    MANIFEST_PATH -> serveManifest(output, request)
+                    RESOURCE_PATH -> serveResource(output, request)
+                    else -> writeTextResponse(output, 404, "text/plain", "Not found", request.method == "HEAD")
                 }
             }.onFailure { error ->
                 if (!error.isClientDisconnect()) {
                     Log.d(TAG, "request failed path=${request.path} error=${error.message}", error)
+                    if (output.started) return@onFailure
                     runCatching {
                         writeTextResponse(
-                            output = client.getOutputStream(),
+                            output = output,
                             statusCode = 502,
                             contentType = "text/plain",
                             body = error.message ?: "Proxy error",
@@ -234,66 +262,104 @@ class HlsDeliveryProxy @Inject constructor(
         }
     }
 
-    private fun serveManifest(socket: Socket, request: ProxyRequest) {
+    private fun serveManifest(output: OutputStream, request: ProxyRequest) {
         val originUrl = request.query["u"] ?: throw IllegalArgumentException("missing url")
-        // Prefer disk cache (download manager / prior ingest) — do not block play on upstream.
-        val cachedPlaylist = cache.cachedText(originUrl)?.takeIf { it.isNotBlank() }
-        var fromCache = cachedPlaylist != null
-        var playlist = cachedPlaylist
-        if (playlist == null) {
-            val upstreamResult = runCatching {
-                val upstreamRequest = Request.Builder().url(originUrl).get().build()
+        val session = request.query["session"]
+        val playback = synchronized(playbackManifests) { playbackManifests[session] }
+        val generation = playback?.generation ?: ingestEngine.currentGeneration()
+        val cacheGeneration = cache.generation
+        val upstreamResult = runCatching {
+            playback?.timeline?.manifests?.get(originUrl)?.let {
+                return@runCatching UpstreamManifestResult.Succeeded(it, fromCache = true)
+            }
+            cache.withResourceLock(originUrl) {
+                playback?.renewedManifests?.get(originUrl)?.let {
+                    return@withResourceLock UpstreamManifestResult.Succeeded(it)
+                }
+                val refresh = network.online.value && playback?.refreshChildren == true
+                cache.cachedPlaybackManifest(originUrl, offline = playback?.offline == true || !network.online.value)
+                    ?.takeIf { !refresh && isReusableHlsPlaylist(it) }?.let {
+                    return@withResourceLock UpstreamManifestResult.Succeeded(it, fromCache = true)
+                }
+                if (playback?.downloadOnly == true || !network.online.value) {
+                    return@withResourceLock UpstreamManifestResult.Failed(503, offline = true)
+                }
+                val upstreamRequest = Request.Builder().url(originUrl).apply {
+                    if (refresh) header("Cache-Control", "no-cache")
+                }.build()
                 okHttpClient.newCall(upstreamRequest).execute().use { response ->
-                    if (!response.isSuccessful) {
+                    if (response.code != 200) {
                         return@use UpstreamManifestResult.Failed(response.code)
                     }
-                    UpstreamManifestResult.Succeeded(response.body?.string().orEmpty())
+                    val body = response.body?.string()?.takeIf(::isHlsPlaylist)
+                        ?: return@use UpstreamManifestResult.Failed(502)
+                    runCatching {
+                        cache.writePlaybackManifest(originUrl, HLS_CONTENT_TYPE, body, refresh, cacheGeneration)
+                    }
+                    if (refresh && isReusableHlsPlaylist(body)) playback?.renewedManifests?.put(originUrl, body)
+                    UpstreamManifestResult.Succeeded(body)
                 }
             }
-            val upstreamManifest = upstreamResult.getOrNull() as? UpstreamManifestResult.Succeeded
-            playlist = upstreamManifest?.playlist?.takeIf { it.isNotBlank() }
-            if (playlist != null) {
-                runCatching { cache.writeText(originUrl, HLS_CONTENT_TYPE, playlist) }
-                fromCache = false
-            } else {
-                val statusCode =
-                    (upstreamResult.getOrNull() as? UpstreamManifestResult.Failed)?.statusCode ?: 503
-                writeTextResponse(
-                    socket.getOutputStream(),
-                    statusCode,
-                    "text/plain",
-                    "Manifest temporarily unavailable",
-                    request.method == "HEAD"
-                )
-                return
-            }
+        }
+        val upstreamManifest = upstreamResult.getOrNull() as? UpstreamManifestResult.Succeeded
+        val playlist = upstreamManifest?.playlist?.takeIf { it.isNotBlank() }
+        if (playlist == null) {
+            val failure = upstreamResult.getOrNull() as? UpstreamManifestResult.Failed
+            writeTextResponse(
+                output,
+                failure?.statusCode ?: 502,
+                "text/plain",
+                "Manifest temporarily unavailable",
+                request.method == "HEAD",
+                failure = when {
+                    failure?.offline == true -> HlsProxyFailure.OFFLINE_MISS
+                    failure?.statusCode in HlsProxyFailure.expiredStatusCodes -> HlsProxyFailure.EXPIRED
+                    else -> null
+                }
+            )
+            return
         }
 
         // Fast path: snapshot + rewrite + respond. Never hash/classify on this thread —
         // that starved Dispatchers.IO and delayed ExoPlayer's next m3u8/TS requests.
-        ingestEngine.recordManifestSnapshot(originUrl, playlist)
+        val offline = playback?.offline == true || playback?.downloadOnly == true || !network.online.value
+        val savedVariant = if (offline) {
+            val selected = playback?.timeline?.selectedChildren?.get(originUrl)
+            manifestRewriter.variants(originUrl, playlist).firstOrNull { it.url == selected }
+                ?: ingestEngine.cachedVariant(originUrl, playlist)
+        } else null
+        val savedAudio = savedVariant?.let { manifestRewriter.audioRendition(originUrl, playlist, it.audioGroup) }
+        val isMaster = offline && manifestRewriter.variants(originUrl, playlist).isNotEmpty()
+        ingestEngine.recordManifestSnapshot(originUrl, playlist, preferredChild = savedVariant?.url,
+            expectedGeneration = generation)
         val target = request.target
-        val adUrls = ingestEngine.adUrlsForRewrite(originUrl)
+        val adUrls = if (session == null) ingestEngine.adUrlsForRewrite(originUrl) else {
+            playback?.timeline?.takeIf { it.playlistUrl == originUrl }?.cutUrls.orEmpty()
+        }
         val rewritten = manifestRewriter.rewrite(
             playlistUrl = originUrl,
             playlist = playlist,
-            knownAdResourceUrls = adUrls
+            knownAdResourceUrls = adUrls,
+            includeManifest = { url ->
+                !offline || if (isMaster) url == savedVariant?.url || url == savedAudio else cache.isCached(url)
+            }
         ) { url, type ->
             proxyUrl(
                 originUrl = url,
                 type = type,
                 target = target,
                 parentPlaylistUrl = originUrl.takeIf { type == HlsProxyResourceType.Resource },
-                accessToken = request.query[ACCESS_TOKEN_QUERY]
+                accessToken = request.query[ACCESS_TOKEN_QUERY],
+                playbackSession = session
             )
         }
         Log.i(
             TAG,
-            "serveManifest cache=$fromCache origin=${originUrl.take(96)} ads=${adUrls.size} " +
+            "serveManifest cache=${upstreamManifest?.fromCache} origin=${originUrl.take(96)} ads=${adUrls.size} " +
                 "outBytes=${rewritten.playlist.length} prefetch=${rewritten.prefetchUrls.size}"
         )
         writeTextResponse(
-            output = socket.getOutputStream(),
+            output = output,
             statusCode = 200,
             contentType = HLS_CONTENT_TYPE,
             body = rewritten.playlist,
@@ -302,44 +368,43 @@ class HlsDeliveryProxy @Inject constructor(
         )
         // Fill missing segments in background after response is out.
         scope.launch {
-            ingestEngine.continueSession(originUrl, playlist)
+            if (network.online.value && playback?.downloadOnly != true) {
+                ingestEngine.continueSession(originUrl, playlist, expectedGeneration = generation)
+            }
         }
     }
 
-    private fun serveResource(socket: Socket, request: ProxyRequest) {
+    private fun serveResource(output: OutputStream, request: ProxyRequest) {
         val originUrl = request.query["u"] ?: throw IllegalArgumentException("missing url")
-        val parentPlaylist = request.query["p"]?.takeIf { isMediaResourceUrl(originUrl) }
-        parentPlaylist?.let { playlistUrl ->
-            recordRecentResource(originUrl, playlistUrl)
-        }
-        if (isMediaResourceUrl(originUrl) && adRuleStore.isUrlAd(originUrl)) {
-            cache.removeData(originUrl)
-            Log.i(TAG, "serveResource BLOCK ad ${originUrl.takeLast(64)}")
-            writeTextResponse(
-                output = socket.getOutputStream(),
-                statusCode = 404,
-                contentType = "text/plain",
-                body = "Ad segment blocked",
-                headersOnly = request.method == "HEAD"
-            )
-            return
-        }
+        val playback = synchronized(playbackManifests) { playbackManifests[request.query["session"]] }
+        val cacheGeneration = cache.generation
+        val parentPlaylist = request.query["p"]
         val range = request.headers["range"]?.let(::parseRangeHeader)
-        val cached = cache.cachedResource(originUrl)
-        if (cached != null) {
-            // L2 only serves bytes. Classification is L1/download-manager ownership.
-            Log.i(TAG, "serveResource CACHE hit bytes=${cached.length} ${originUrl.takeLast(64)}")
-            writeCachedResource(socket.getOutputStream(), cached, range, request.method == "HEAD")
-            return
+        cache.withResourceLock(originUrl) {
+            val cached = cache.cachedResource(originUrl)
+            if (cached != null) {
+                Log.i(TAG, "serveResource CACHE hit bytes=${cached.length} ${originUrl.takeLast(64)}")
+                writeCachedResource(output, cached, range, request.method == "HEAD")
+            } else if (network.online.value && playback?.downloadOnly != true) {
+                Log.i(TAG, "serveResource CACHE miss FETCH ${originUrl.takeLast(64)}")
+                fetchResource(
+                    output = output,
+                    originUrl = originUrl,
+                    headersOnly = request.method == "HEAD",
+                    range = range,
+                    cacheGeneration = cacheGeneration
+                )
+            } else {
+                writeTextResponse(output, 503, "text/plain", "Resource not cached", request.method == "HEAD",
+                    failure = HlsProxyFailure.OFFLINE_MISS)
+            }
         }
-        Log.i(TAG, "serveResource CACHE miss FETCH ${originUrl.takeLast(64)}")
-        fetchResource(
-            output = socket.getOutputStream(),
-            originUrl = originUrl,
-            headersOnly = request.method == "HEAD",
-            range = range,
-            parentPlaylistUrl = parentPlaylist
-        )
+        if (request.method != "HEAD") parentPlaylist?.let { playlist ->
+            scope.launch {
+                ingestEngine.classifyCachedSegment(playlist, originUrl)
+                if (network.online.value && playback?.downloadOnly != true) ingestEngine.onResourceRequested(playlist, originUrl)
+            }
+        }
     }
 
     private fun fetchResource(
@@ -347,7 +412,7 @@ class HlsDeliveryProxy @Inject constructor(
         originUrl: String,
         headersOnly: Boolean,
         range: ByteRange?,
-        parentPlaylistUrl: String? = null
+        cacheGeneration: Long
     ) {
         val requestBuilder = Request.Builder().url(originUrl)
         if (headersOnly) {
@@ -358,7 +423,8 @@ class HlsDeliveryProxy @Inject constructor(
         }
         okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
             if (!response.isSuccessful) {
-                writeTextResponse(output, response.code, "text/plain", "Resource request failed", headersOnly)
+                writeTextResponse(output, response.code, "text/plain", "Resource request failed", headersOnly,
+                    failure = HlsProxyFailure.EXPIRED.takeIf { response.code in HlsProxyFailure.expiredStatusCodes })
                 return
             }
             val responseBody = response.body
@@ -366,7 +432,7 @@ class HlsDeliveryProxy @Inject constructor(
             val contentLength = responseBody?.contentLength()?.takeIf { it >= 0L }
             val statusCode = response.code
 
-            if (range != null || headersOnly || responseBody == null) {
+            if (range != null || headersOnly || responseBody == null || statusCode != 200) {
                 writeBinaryHeaders(
                     output = output,
                     statusCode = statusCode,
@@ -389,7 +455,8 @@ class HlsDeliveryProxy @Inject constructor(
                 headersOnly = false
             )
             responseBody.byteStream().use { input ->
-                cache.writeFromStream(originUrl, contentType, input, output)
+                cache.streamAndCache(originUrl, contentType, input, output,
+                    expectedLength = responseBody.contentLength().takeIf { it >= 0 }, expectedGeneration = cacheGeneration)
             }
             // No classify here — L2 is delivery only. L1 drain/download owns fingerprint.
         }
@@ -480,13 +547,13 @@ class HlsDeliveryProxy @Inject constructor(
         contentType: String,
         body: String,
         headersOnly: Boolean,
-        cacheControl: String? = null
+        cacheControl: String? = null,
+        failure: String? = null
     ) {
         val bytes = body.toByteArray(Charsets.UTF_8)
-        val extras = if (cacheControl.isNullOrBlank()) {
-            emptyMap()
-        } else {
-            mapOf("Cache-Control" to cacheControl)
+        val extras = buildMap {
+            cacheControl?.let { put("Cache-Control", it) }
+            failure?.let { put(HlsProxyFailure.HEADER, it) }
         }
         writeBinaryHeaders(
             output = output,
@@ -594,74 +661,6 @@ class HlsDeliveryProxy @Inject constructor(
         }
     }
 
-    private fun recordRecentResource(resourceUrl: String, playlistUrl: String) {
-        synchronized(recentResources) {
-            val now = System.currentTimeMillis()
-            recentResources.removeAll { it.url == resourceUrl && it.playlistUrl == playlistUrl }
-            recentResources.addLast(
-                RecentHlsResource(
-                    url = resourceUrl,
-                    playlistUrl = playlistUrl,
-                    requestedAtMs = now
-                )
-            )
-            while (recentResources.size > RECENT_RESOURCE_LIMIT) {
-                recentResources.removeFirst()
-            }
-        }
-    }
-
-    private fun resolveCurrentResource(originUrl: String, playbackPositionMs: Long): ResolvedAdCandidate? {
-        ingestEngine.resolveSegment(originUrl, playbackPositionMs)?.let { resolved ->
-            return ResolvedAdCandidate(
-                url = resolved.segment.url,
-                playlistUrl = resolved.playlistUrl,
-                startSeconds = resolved.segment.startSeconds,
-                durationSeconds = resolved.segment.durationSeconds
-            )
-        }
-
-        val recent = synchronized(recentResources) {
-            recentResources.toList()
-        }.asReversed()
-            .firstOrNull { System.currentTimeMillis() - it.requestedAtMs <= RECENT_RESOURCE_WINDOW_MS }
-            ?: return null
-
-        val playlistText = cache.cachedText(recent.playlistUrl)
-        val mediaSegments = playlistText
-            ?.let { manifestRewriter.extractMediaSegments(recent.playlistUrl, it) }
-            .orEmpty()
-        val byPosition = findSegmentAtPosition(mediaSegments, playbackPositionMs)
-        val target = byPosition ?: mediaSegments.firstOrNull { it.url == recent.url }
-        return ResolvedAdCandidate(
-            url = target?.url ?: recent.url,
-            playlistUrl = recent.playlistUrl,
-            startSeconds = target?.startSeconds,
-            durationSeconds = target?.durationSeconds
-        )
-    }
-
-    private fun findSegmentAtPosition(
-        segments: List<HlsMediaSegment>,
-        playbackPositionMs: Long
-    ): HlsMediaSegment? {
-        if (segments.isEmpty() || playbackPositionMs <= 0L) return null
-        val positionSeconds = playbackPositionMs / 1000.0
-        return segments.firstOrNull { segment ->
-            val start = segment.startSeconds ?: return@firstOrNull false
-            val end = start + (segment.durationSeconds ?: 0.0)
-            positionSeconds >= start && positionSeconds < end
-        }
-    }
-
-    private fun isMediaResourceUrl(url: String): Boolean {
-        val lower = url.substringBefore('?').lowercase(Locale.US)
-        return lower.endsWith(".ts") ||
-            lower.endsWith(".m4s") ||
-            lower.endsWith(".mp4") ||
-            lower.endsWith(".aac")
-    }
-
     private fun Throwable.isClientDisconnect(): Boolean {
         val message = message.orEmpty().lowercase(Locale.US)
         return this is java.net.SocketException &&
@@ -676,36 +675,29 @@ class HlsDeliveryProxy @Inject constructor(
         val target: HlsProxyTarget
     )
 
-    private data class RecentHlsResource(
-        val url: String,
-        val playlistUrl: String,
-        val requestedAtMs: Long
-    )
+    private class ResponseOutput(output: OutputStream) : FilterOutputStream(output) {
+        var started = false
+            private set
 
-    private data class ResolvedAdCandidate(
-        val url: String,
-        val playlistUrl: String,
-        val startSeconds: Double?,
-        val durationSeconds: Double?
-    ) {
-        fun startPositionMs(): Long? {
-            return startSeconds?.let { (it * 1000).roundToLong() }
+        override fun write(value: Int) {
+            started = true
+            out.write(value)
         }
 
-        fun endPositionMs(fallbackPositionMs: Long): Long? {
-            val duration = durationSeconds ?: return null
-            val start = startSeconds
-            return if (start != null) {
-                ((start + duration) * 1000).roundToLong()
-            } else {
-                fallbackPositionMs + (duration * 1000).roundToLong()
-            }
+        override fun write(bytes: ByteArray, offset: Int, length: Int) {
+            started = true
+            out.write(bytes, offset, length)
         }
     }
 
     private sealed interface UpstreamManifestResult {
-        data class Succeeded(val playlist: String) : UpstreamManifestResult
-        data class Failed(val statusCode: Int) : UpstreamManifestResult
+        data class Succeeded(val playlist: String, val fromCache: Boolean = false) : UpstreamManifestResult
+        data class Failed(val statusCode: Int, val offline: Boolean = false) : UpstreamManifestResult
+    }
+
+    private class PlaybackManifests(val timeline: HlsPlaybackTimeline?, val refreshChildren: Boolean, val offline: Boolean,
+                                    val downloadOnly: Boolean, val generation: Long) {
+        val renewedManifests = ConcurrentHashMap<String, String>()
     }
 
     private data class ByteRange(
@@ -741,8 +733,6 @@ class HlsDeliveryProxy @Inject constructor(
         private const val ACCESS_TOKEN_QUERY = "t"
         private const val SOCKET_TIMEOUT_MS = 30_000
         private const val BACKLOG = 32
-        private const val RECENT_RESOURCE_LIMIT = 30
-        private const val RECENT_RESOURCE_WINDOW_MS = 120_000L
         private const val LAN_ACCESS_TOKEN_TTL_MS = 2 * 60 * 60 * 1000L
     }
 }

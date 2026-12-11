@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_primary">#FF82D5C3</color>
+    <color name="brand_fold">#FF359582</color>
+    <color name="app_window_background">#FF101715</color>
+</resources>

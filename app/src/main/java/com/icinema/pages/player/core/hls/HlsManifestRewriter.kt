@@ -8,14 +8,17 @@ class HlsManifestRewriter @Inject constructor() {
         playlistUrl: String,
         playlist: String,
         knownAdResourceUrls: Set<String> = emptySet(),
+        includeManifest: (String) -> Boolean = { true },
         proxyUrlFactory: (String, HlsProxyResourceType) -> String
     ): HlsRewriteResult {
+        val adCuts = if (knownAdResourceUrls.isEmpty()) emptySet()
+            else safeAdCuts(playlistUrl, playlist, knownAdResourceUrls)
         val output = mutableListOf<String>()
         val pendingSegmentTags = mutableListOf<String>()
         val prefetchUrls = linkedSetOf<String>()
         var nextUriIsVariant = false
+        var variantTag: String? = null
         var droppedAdSinceLastMedia = false
-        var emittedMediaSegment = false
 
         fun flushPendingSegmentTags() {
             if (pendingSegmentTags.isNotEmpty()) {
@@ -36,18 +39,22 @@ class HlsManifestRewriter @Inject constructor() {
 
                 line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true) -> {
                     flushPendingSegmentTags()
-                    output.add(rawLine)
+                    variantTag = rawLine
                     nextUriIsVariant = true
                 }
 
                 line.startsWith("#EXT-X-I-FRAME-STREAM-INF", ignoreCase = true) -> {
                     flushPendingSegmentTags()
-                    output.add(rewriteUriAttribute(playlistUrl, rawLine, HlsProxyResourceType.Manifest, proxyUrlFactory).line)
+                    if (extractUriAttributeUrl(playlistUrl, rawLine)?.let(includeManifest) != false) {
+                        output.add(rewriteUriAttribute(playlistUrl, rawLine, HlsProxyResourceType.Manifest, proxyUrlFactory).line)
+                    }
                 }
 
-                line.startsWith("#EXT-X-MEDIA", ignoreCase = true) -> {
+                line.startsWith("#EXT-X-MEDIA:", ignoreCase = true) -> {
                     flushPendingSegmentTags()
-                    output.add(rewriteUriAttribute(playlistUrl, rawLine, HlsProxyResourceType.Manifest, proxyUrlFactory).line)
+                    if (extractUriAttributeUrl(playlistUrl, rawLine)?.let(includeManifest) != false) {
+                        output.add(rewriteUriAttribute(playlistUrl, rawLine, HlsProxyResourceType.Manifest, proxyUrlFactory).line)
+                    }
                 }
 
                 line.startsWith("#EXT-X-KEY", ignoreCase = true) ||
@@ -64,7 +71,7 @@ class HlsManifestRewriter @Inject constructor() {
 
                 // Drop ad-break markers that only wrap removed ads; they confuse some players.
                 isAdBreakStart(line) || isAdBreakEnd(line) || isAdMarker(line) -> {
-                    if (knownAdResourceUrls.isEmpty()) {
+                    if (adCuts.isEmpty()) {
                         if (isSegmentScopedTag(line)) {
                             pendingSegmentTags.add(rawLine)
                         } else {
@@ -99,9 +106,11 @@ class HlsManifestRewriter @Inject constructor() {
                         HlsProxyResourceType.Resource
                     }
 
-                    if (
+                    if (resourceType == HlsProxyResourceType.Manifest && !includeManifest(absoluteUrl)) {
+                        nextUriIsVariant = false
+                    } else if (
                         resourceType == HlsProxyResourceType.Resource &&
-                        isKnownAdResource(absoluteUrl, knownAdResourceUrls)
+                         absoluteUrl in adCuts
                     ) {
                         // Drop this media segment and its scoped tags; keep KEY/MAP for later segments.
                         pendingSegmentTags.retainSharedSegmentTags()
@@ -113,8 +122,8 @@ class HlsManifestRewriter @Inject constructor() {
                             droppedAdSinceLastMedia
                         ) {
                             // ExoPlayer needs an explicit discontinuity after removed ad media.
-                            val alreadyHasDiscontinuity = pendingSegmentTags.any {
-                                it.trim().startsWith("#EXT-X-DISCONTINUITY", ignoreCase = true)
+                             val alreadyHasDiscontinuity = pendingSegmentTags.any {
+                                 it.trim().equals("#EXT-X-DISCONTINUITY", ignoreCase = true)
                             }
                             if (!alreadyHasDiscontinuity) {
                                 pendingSegmentTags.add(0, "#EXT-X-DISCONTINUITY")
@@ -122,13 +131,14 @@ class HlsManifestRewriter @Inject constructor() {
                             droppedAdSinceLastMedia = false
                         }
                         flushPendingSegmentTags()
+                        variantTag?.let(output::add)
                         output.add(proxyUrlFactory(absoluteUrl, resourceType))
                         if (resourceType == HlsProxyResourceType.Resource) {
                             prefetchUrls.add(absoluteUrl)
-                            emittedMediaSegment = true
                         }
                         nextUriIsVariant = false
                     }
+                    variantTag = null
                 }
             }
         }
@@ -138,6 +148,30 @@ class HlsManifestRewriter @Inject constructor() {
             playlist = output.joinToString(separator = "\n"),
             prefetchUrls = prefetchUrls.toList()
         )
+    }
+
+    internal fun canCutAds(playlist: String): Boolean {
+        val tags = playlist.lineSequence().map { it.trim().uppercase() }.toList()
+        return "#EXT-X-ENDLIST" in tags && tags.none {
+                it.startsWith("#EXT-X-BYTERANGE:") || it.startsWith("#EXT-X-MAP:") ||
+                    it.startsWith("#EXT-X-PART:") || it.startsWith("#EXT-X-SKIP:") ||
+                    it.startsWith("#EXT-X-DATERANGE:") ||
+                    (it.startsWith("#EXT-X-KEY:") && attribute(it.substringAfter(':'), "METHOD") == "AES-128" &&
+                        attribute(it.substringAfter(':'), "IV") == null)
+        }
+    }
+
+    private fun safeAdCuts(playlistUrl: String, playlist: String, candidates: Set<String>): Set<String> {
+        if (!canCutAds(playlist)) return emptySet()
+        val segments = extractMediaSegments(playlistUrl, playlist)
+        val cuts = segments.mapNotNullTo(mutableSetOf()) { it.url.takeIf(candidates::contains) }
+        return cuts.takeIf { segments.any { it.url !in cuts } }.orEmpty()
+    }
+
+    internal fun hasSeparateRenditions(playlist: String): Boolean = playlist.lineSequence().any {
+        val tag = it.trim()
+        tag.startsWith("#EXT-X-MEDIA:", ignoreCase = true) &&
+            attribute(tag.substringAfter(':'), "URI") != null
     }
 
     fun extractAdResourceUrls(playlistUrl: String, playlist: String): Set<String> {
@@ -185,6 +219,9 @@ class HlsManifestRewriter @Inject constructor() {
         var nextUriIsVariant = false
         var pendingDurationSeconds: Double? = null
         var elapsedSeconds = 0.0
+        val keys = mutableMapOf<String, String>()
+        var initSegment: String? = null
+        var initKeys = emptySet<String>()
 
         playlist.lineSequence().forEach { rawLine ->
             val line = rawLine.trim()
@@ -197,6 +234,17 @@ class HlsManifestRewriter @Inject constructor() {
                         .substringBefore(',')
                         .toDoubleOrNull()
                 }
+                line.startsWith("#EXT-X-KEY:", ignoreCase = true) -> {
+                    val attributes = line.substringAfter(':')
+                    if (attribute(attributes, "METHOD") == "NONE") keys.clear()
+                    else extractUriAttributeUrl(playlistUrl, line)?.let {
+                        keys[attribute(attributes, "KEYFORMAT") ?: "identity"] = it
+                    }
+                }
+                line.startsWith("#EXT-X-MAP:", ignoreCase = true) -> {
+                    initSegment = extractUriAttributeUrl(playlistUrl, line)
+                    initKeys = keys.values.toSet()
+                }
                 line.isBlank() || line.startsWith("#") -> Unit
                 else -> {
                     val absoluteUrl = resolveUrl(playlistUrl, line)
@@ -207,7 +255,9 @@ class HlsManifestRewriter @Inject constructor() {
                             HlsMediaSegment(
                                 url = absoluteUrl,
                                 durationSeconds = duration,
-                                startSeconds = elapsedSeconds
+                                startSeconds = elapsedSeconds,
+                                requiredResources = if (keys.isEmpty() && initSegment == null) emptySet()
+                                    else keys.values.toSet() + initKeys + listOfNotNull(initSegment)
                             )
                         )
                         elapsedSeconds += duration ?: 0.0
@@ -250,6 +300,41 @@ class HlsManifestRewriter @Inject constructor() {
         return urls.toList()
     }
 
+    internal fun variants(playlistUrl: String, playlist: String): List<Variant> {
+        var tag: String? = null
+        return playlist.lineSequence().mapNotNull { raw ->
+            val line = raw.trim()
+            when {
+                line.startsWith("#EXT-X-STREAM-INF:", ignoreCase = true) -> {
+                    tag = line.substringAfter(':')
+                    null
+                }
+                line.isBlank() || line.startsWith('#') -> null
+                else -> tag?.let { attributes ->
+                    tag = null
+                    Variant(resolveUrl(playlistUrl, line), attribute(attributes, "AUDIO"))
+                }
+            }
+        }.distinctBy { it.url }.toList()
+    }
+
+    internal fun audioRendition(playlistUrl: String, playlist: String, group: String?): String? {
+        if (group == null) return null
+        val tracks = playlist.lineSequence().map { it.trim() }
+            .filter { it.startsWith("#EXT-X-MEDIA:", ignoreCase = true) }
+            .filter { attribute(it.substringAfter(':'), "TYPE") == "AUDIO" && attribute(it.substringAfter(':'), "GROUP-ID") == group }
+            .toList()
+        val track = tracks.firstOrNull { attribute(it.substringAfter(':'), "DEFAULT") == "YES" }
+            ?: tracks.firstOrNull()
+        return track?.let { extractUriAttributeUrl(playlistUrl, it) }
+    }
+
+    private fun attribute(attributes: String, name: String): String? =
+        ATTRIBUTE_REGEX.findAll(attributes).firstOrNull { it.groupValues[1] == name }
+            ?.groupValues?.get(2)?.removeSurrounding("\"")
+
+    internal data class Variant(val url: String, val audioGroup: String?)
+
     private fun rewriteUriAttribute(
         playlistUrl: String,
         line: String,
@@ -286,19 +371,11 @@ class HlsManifestRewriter @Inject constructor() {
         addAll(shared)
     }
 
-    private fun isKnownAdResource(url: String, knownAdResourceUrls: Set<String>): Boolean {
-        if (knownAdResourceUrls.isEmpty()) return false
-        if (url in knownAdResourceUrls) return true
-        // Only exact / ignore-query match. Bare filename match is too aggressive and can drop content TS.
-        val normalized = url.substringBefore('?')
-        return knownAdResourceUrls.any { it.substringBefore('?') == normalized }
-    }
-
     private fun isSegmentScopedTag(line: String): Boolean {
         return line.startsWith("#EXTINF", ignoreCase = true) ||
             line.startsWith("#EXT-X-BYTERANGE", ignoreCase = true) ||
             line.startsWith("#EXT-X-PROGRAM-DATE-TIME", ignoreCase = true) ||
-            line.startsWith("#EXT-X-DISCONTINUITY", ignoreCase = true) ||
+            line.equals("#EXT-X-DISCONTINUITY", ignoreCase = true) ||
             line.startsWith("#EXT-X-CUE-OUT-CONT", ignoreCase = true) ||
             line.startsWith("#EXT-OATCLS-SCTE35", ignoreCase = true) ||
             line.startsWith("#EXT-X-ASSET", ignoreCase = true)
@@ -337,6 +414,7 @@ class HlsManifestRewriter @Inject constructor() {
 
     private companion object {
         private val URI_ATTRIBUTE_REGEX = Regex("""URI="([^"]+)"""")
+        private val ATTRIBUTE_REGEX = Regex("""(?:^|,)\s*([A-Z0-9-]+)=("[^"]*"|[^,]+)""")
         private val AD_DATERANGE_REGEX = Regex("""(?i)(CLASS="[^"]*(ad|advert|preroll|midroll|postroll)[^"]*"|SCTE35-|X-COM-|CUE=)""")
         private val AD_RESOURCE_URL_REGEX = Regex(
             """(?i)(^|[/?&_.=-])(ad|ads|adv|advert|advertise|advertisement|vast|vmap|preroll|midroll|postroll|sponsor|commercial)([/?&_.=-]|$)"""

@@ -13,8 +13,13 @@ object HomeContract {
         val videos: List<Video> = emptyList(),
         val error: String? = null,
         val currentPage: Int = 1,
-        val hasMorePages: Boolean = true
-    )
+        val hasMorePages: Boolean = true,
+        val hasLatestResult: Boolean = false,
+        val showingPreviousLatestVideos: Boolean = false
+    ) {
+        internal val isLoadingAnyPage: Boolean
+            get() = isLoading || isBackgroundLoading || isRefreshing || isLoadingMore
+    }
 
     data class SearchSectionState(
         val input: String = "",
@@ -33,11 +38,13 @@ object HomeContract {
         val selectedCategoryIds: Set<Int> = emptySet(),
         val continueWatching: List<WatchHistoryItem> = emptyList(),
         val searchHistory: List<String> = emptyList(),
+        val recentSearchVideos: List<Video> = emptyList(),
         /** running + queued download tasks */
         val downloadActiveCount: Int = 0,
         val downloadRunning: Boolean = false,
         /** 0–100 for the primary running task (or 0 if only queued) */
-        val downloadProgress: Int = 0
+        val downloadProgress: Int = 0,
+        val isOffline: Boolean = false
     ) {
         val discoverState: VideoSectionState
             get() = discoverStates[selectedCategoryId] ?: VideoSectionState()
@@ -63,7 +70,7 @@ object HomeContract {
         data object LoadSearchSuggestions : UiIntent
         data class QuickSearch(val keyword: String) : UiIntent
         data object ClearSearchHistory : UiIntent
-        data class OpenVideoDetail(val videoId: Long) : UiIntent
+        data object ClearRecentSearchVideos : UiIntent
         data class OpenContinueWatching(
             val videoId: Long,
             val sourceKey: String,
@@ -74,7 +81,6 @@ object HomeContract {
     sealed interface UiEffect {
         data class ShowError(val message: String) : UiEffect
         data class ShowToast(val message: String) : UiEffect
-        data class OpenDetail(val videoId: Long) : UiEffect
         data class OpenPlayer(
             val videoId: Long,
             val sourceKey: String,
@@ -84,11 +90,15 @@ object HomeContract {
 
     sealed interface Mutation {
         data class CategoriesLoaded(val categories: List<Category>) : Mutation
+        data class NetworkChanged(val isOffline: Boolean) : Mutation
         data class DiscoverLoadStarted(
             val page: Int,
             val isRefresh: Boolean,
             val categoryId: Int?
         ) : Mutation
+
+        data class LatestVideosRestored(val videos: List<Video>, val categoryId: Int? = null) : Mutation
+        data class SearchResultsRestored(val videos: List<Video>, val query: String) : Mutation
 
         data class DiscoverLoadSucceeded(
             val videos: List<Video>,
@@ -98,7 +108,8 @@ object HomeContract {
 
         data class DiscoverLoadFailed(
             val message: String,
-            val categoryId: Int?
+            val categoryId: Int?,
+            val page: Int
         ) : Mutation
         data class SearchInputChanged(val input: String) : Mutation
         data class SearchLoadStarted(
@@ -128,6 +139,7 @@ object HomeContract {
         data class SearchSuggestionsLoaded(
             val history: List<String>
         ) : Mutation
+        data class RecentSearchVideosChanged(val videos: List<Video>) : Mutation
 
         data class DownloadStatusChanged(
             val activeCount: Int,

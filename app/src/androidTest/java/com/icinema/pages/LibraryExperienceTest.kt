@@ -31,6 +31,9 @@ import com.icinema.pages.favorite.FavoriteContent
 import com.icinema.pages.favorite.FavoriteContract
 import com.icinema.pages.history.HistoryContent
 import com.icinema.pages.history.HistoryContract
+import com.icinema.pages.player.PlayerChromeUi
+import com.icinema.pages.player.PlayerContract
+import com.icinema.pages.player.PlayerSurfaceSection
 import com.icinema.ui.theme.iCinemaTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -179,6 +182,33 @@ class LibraryExperienceTest {
         compose.onNodeWithText("继续").assertDoesNotExist()
         compose.onNodeWithText("暂停").performClick()
         compose.runOnIdle { assertEquals(true, paused) }
+    }
+
+    @Test
+    fun playerOffersToRestoreTheDownloadAndAcknowledgesOfflineQueueing() {
+        val intents = mutableListOf<PlayerContract.UiIntent>()
+        compose.setContent {
+            iCinemaTheme(darkTheme = true) {
+                var repair by remember { mutableStateOf(PlayerContract.DownloadRepair.Needed) }
+                PlayerSurfaceSection(
+                    chrome = PlayerChromeUi(isOffline = true, downloadRepair = repair),
+                    progress = PlayerContract.ProgressUi(),
+                    player = null,
+                    onBackClick = {},
+                    onIntent = { intent ->
+                        intents += intent
+                        if (intent == PlayerContract.UiIntent.RepairDownload) {
+                            repair = PlayerContract.DownloadRepair.Queued
+                        }
+                    }
+                )
+            }
+        }
+        compose.onNodeWithText("联网后恢复").assertIsDisplayed().performClick()
+        compose.onNodeWithText("已排队，联网后会恢复下载。你可以先返回。").assertIsDisplayed()
+        compose.onNodeWithText("返回下载管理").assertIsDisplayed()
+        compose.onNodeWithText("联网后恢复").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf(PlayerContract.UiIntent.RepairDownload), intents) }
     }
 
     @Composable

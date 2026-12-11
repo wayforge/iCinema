@@ -1,5 +1,7 @@
 package com.icinema.pages.player
 
+import com.icinema.data.network.NetworkStatus
+
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
@@ -44,8 +46,9 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -85,6 +88,8 @@ class PlaybackDownloadIsolationTest {
     private lateinit var upstream: OkHttpClient
     private lateinit var localHttp: OkHttpClient
     private lateinit var fixture: HlsFixture
+    private val online = MutableStateFlow(true)
+    private val network = NetworkStatus(online)
     private val stores = mutableListOf<ViewModelStore>()
     private val cast = RecordingCastController()
     private val video = Video(
@@ -127,11 +132,11 @@ class PlaybackDownloadIsolationTest {
         cache = HlsPersistentCache(cacheManager)
         val rewriter = HlsManifestRewriter()
         rules = HlsAdRuleStore(context, Gson())
-        ingest = HlsIngestEngine(upstream, cache, rewriter, rules)
-        val proxy = HlsDeliveryProxy(upstream, rewriter, cache, rules, ingest)
+        ingest = HlsIngestEngine(upstream, cache, rewriter, rules, network)
+        val proxy = HlsDeliveryProxy(upstream, rewriter, cache, rules, ingest, network)
         gateway = HlsPlaybackGateway(proxy, ingest, rules)
         sessions = PlaybackSessionCoordinator(gateway, cast)
-        downloads = EpisodeDownloadManager(upstream, cache, cacheManager, rewriter, rules, dao)
+        downloads = EpisodeDownloadManager(upstream, cache, cacheManager, rewriter, rules, dao, network)
     }
 
     @After
@@ -189,7 +194,7 @@ class PlaybackDownloadIsolationTest {
         val biz = FixtureDetailBizPort(series)
         biz.latest = WatchHistoryItem(1, video.id, video.name, "", SOURCE_KEY, 1,
             "第一集", 60_000, 60_000, 100, true)
-        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions)) }
+        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network)) }
         loadDetail(detail)
         assertEquals(3, detail.uiState.value.selectedEpisode)
         onMain { detail.handleIntent(DetailContract.UiIntent.DownloadEpisode(3)) }
@@ -275,7 +280,7 @@ class PlaybackDownloadIsolationTest {
             playUrl = "Episode 1\$$ORIGIN\$\$\$Episode 1\$$ORIGIN#Episode 2\$$ORIGIN#Episode 3\$$ORIGIN"
         )
         val biz = FixtureDetailBizPort(series)
-        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions)) }
+        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network)) }
         loadDetail(detail)
         assertEquals("first", detail.uiState.value.selectedPlaySource)
         biz.latest = WatchHistoryItem(1, video.id, video.name, "", "second", 2,
@@ -385,6 +390,146 @@ class PlaybackDownloadIsolationTest {
     }
 
     @Test
+    fun downloadedEpisodeOpensOfflineWithoutLoadingCmsDetail() = runBlocking {
+        val id = downloads.enqueue(video.id, video.name, "Saved episode", 14, SOURCE_KEY, ORIGIN).getOrThrow()
+        assertEquals(DownloadTask.STATUS_COMPLETED, awaitTerminalTask().status)
+        val task = downloads.tasks.first().single()
+        val biz = FixturePlayerBizPort(video, task)
+        online.value = false
+        val player = createPlayer(biz = biz)
+
+        onMain { player.handleIntent(PlayerContract.UiIntent.Load(video.id, SOURCE_KEY, 14, id)) }
+        val playbackUrl = withTimeout(TIMEOUT_MS) {
+            var url = onMain { player.player.currentMediaItem?.localConfiguration?.uri }
+            while (url == null) {
+                delay(25)
+                url = onMain { player.player.currentMediaItem?.localConfiguration?.uri }
+            }
+            url.toString()
+        }
+        assertEquals(0, biz.videoLoads)
+        assertEquals(14, player.uiState.value.currentEpisode?.index)
+        assertCachedProxy(playbackUrl)
+    }
+
+    @Test
+    fun completedDownloadIgnoresTheRefreshedOnlinePlaylist() = runBlocking {
+        val id = downloads.enqueue(video.id, video.name, "Saved episode", 14, SOURCE_KEY, ORIGIN).getOrThrow()
+        assertEquals(DownloadTask.STATUS_COMPLETED, awaitTerminalTask().status)
+        val task = downloads.tasks.first().single()
+        cache.writePlaybackManifest(ORIGIN, "application/vnd.apple.mpegurl", """
+            #EXTM3U
+            #EXT-X-TARGETDURATION:4
+            #EXTINF:4.0,
+            renewed.ts
+            #EXT-X-ENDLIST
+        """.trimIndent(), refresh = true)
+        fixture.totalRequests.set(0)
+        val biz = FixturePlayerBizPort(video, task)
+        val player = createPlayer(biz = biz)
+
+        val resources = downloadedPlaylistResources(player, id)
+        assertEquals((1..3).map(::segmentUrl), resources.map { it.queryParameter("u") })
+        for (index in listOf(0, 2, 1)) {
+            localHttp.newCall(Request.Builder().url(resources[index]).build()).execute().use {
+                assertEquals(200, it.code)
+                assertArrayEquals(HlsFixture.segmentBytes(index + 1), it.body!!.bytes())
+            }
+        }
+        assertEquals(0, biz.videoLoads)
+        assertEquals(0, fixture.totalRequests.get())
+    }
+
+    @Test
+    fun aMissingDownloadedSegmentIsNeverFetchedByThePlayer() = runBlocking {
+        val id = downloads.enqueue(video.id, video.name, "Saved episode", 14, SOURCE_KEY, ORIGIN).getOrThrow()
+        assertEquals(DownloadTask.STATUS_COMPLETED, awaitTerminalTask().status)
+        val task = downloads.tasks.first().single()
+        cache.removeData(segmentUrl(3))
+        fixture.totalRequests.set(0)
+        val player = createPlayer(biz = FixturePlayerBizPort(video, task))
+
+        val resources = downloadedPlaylistResources(player, id)
+        localHttp.newCall(Request.Builder().url(resources.last()).build()).execute().use {
+            assertEquals(503, it.code)
+        }
+        assertEquals(0, fixture.totalRequests.get())
+    }
+
+    @Test
+    fun anUnreadableOfflineDownloadIsNoLongerListedAsCompleted() = runBlocking {
+        val id = downloads.enqueue(video.id, video.name, "Saved episode", 14, SOURCE_KEY, ORIGIN).getOrThrow()
+        assertEquals(DownloadTask.STATUS_COMPLETED, awaitTerminalTask().status)
+        val task = downloads.tasks.first().single()
+        cache.removeData(segmentUrl(1))
+        fixture.totalRequests.set(0)
+        val player = createPlayer(biz = FixturePlayerBizPort(video, task))
+
+        onMain { player.handleIntent(PlayerContract.UiIntent.Load(video.id, SOURCE_KEY, 14, id)) }
+        withTimeout(TIMEOUT_MS) { player.uiState.first { it.downloadNeedsRepair } }
+        withTimeout(3_000) {
+            downloads.tasks.first { tasks -> tasks.single().status != DownloadTask.STATUS_COMPLETED }
+        }
+        assertEquals("Detecting missing data may not start a download", 0, fixture.totalRequests.get())
+    }
+
+    private suspend fun downloadedPlaylistResources(player: PlayerViewModel, id: Long): List<okhttp3.HttpUrl> {
+        onMain { player.handleIntent(PlayerContract.UiIntent.Load(video.id, SOURCE_KEY, 14, id)) }
+        val playbackUrl = withTimeout(TIMEOUT_MS) {
+            var url = onMain { player.player.currentMediaItem?.localConfiguration?.uri }
+            while (url == null) {
+                val error = player.uiState.value.error
+                check(error == null) { "Could not open the downloaded episode: $error" }
+                delay(25)
+                url = onMain { player.player.currentMediaItem?.localConfiguration?.uri }
+            }
+            url.toString()
+        }
+        return localHttp.newCall(Request.Builder().url(playbackUrl).build()).execute().use {
+            assertEquals(200, it.code)
+            it.body!!.string().lineSequence().filter { line -> line.isNotBlank() && !line.startsWith("#") }
+                .map { line -> line.toHttpUrl() }.toList()
+        }
+    }
+
+    @Test
+    fun disconnectingDuringDetailLoadDoesNotPlayADifferentCachedSource() = runBlocking {
+        val requestedSource = "requested-source"
+        val cmsStarted = CompletableDeferred<Unit>()
+        val biz = object : PlayerBizPort by FixturePlayerBizPort(video) {
+            override suspend fun loadVideo(videoId: Long): Result<Video> {
+                cmsStarted.complete(Unit)
+                awaitCancellation()
+            }
+
+            override suspend fun loadCachedVideo(videoId: Long): Video = video
+        }
+        val player = createPlayer(biz = biz)
+        onMain { player.handleIntent(PlayerContract.UiIntent.Load(video.id, requestedSource, 0)) }
+        withTimeout(TIMEOUT_MS) { cmsStarted.await() }
+        online.value = false
+
+        val state = withTimeout(TIMEOUT_MS) {
+            player.uiState.first { !it.isLoading && (it.error != null || it.currentEpisode != null) }
+        }
+        assertEquals(requestedSource, state.selectedSourceKey)
+        assertEquals(null, state.currentEpisode)
+    }
+
+    @Test
+    fun detailRefreshesTheSavedSnapshotAfterReconnecting() = runBlocking {
+        val biz = FixtureDetailBizPort(video).apply { cached = video.copy(name = "Saved title") }
+        online.value = false
+        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        loadDetail(detail)
+        assertEquals("Saved title", detail.uiState.value.video?.name)
+        assertEquals(0, biz.videoLoads)
+        online.value = true
+        withTimeout(TIMEOUT_MS) { detail.uiState.first { it.video?.name == video.name && !it.showingSavedDetails } }
+        assertEquals(1, biz.videoLoads)
+    }
+
+    @Test
     fun clearingThePlayerDoesNotPauseAnExplicitDownloadAlreadyInProgress() = runBlocking {
         fixture.holdSecondSegment = true
         val detail = createDetail()
@@ -411,23 +556,25 @@ class PlaybackDownloadIsolationTest {
         assertTrue("Download must continue past the blocked segment after player disposal", cache.isCached(segmentUrl(3)))
     }
 
-    private suspend fun createPlayer(playerVideo: Video = video): PlayerViewModel = onMain {
+    private suspend fun createPlayer(playerVideo: Video = video, biz: PlayerBizPort = FixturePlayerBizPort(playerVideo)): PlayerViewModel = onMain {
         own(
             PlayerViewModel(
                 context = context,
-                bizPort = FixturePlayerBizPort(playerVideo),
+                bizPort = biz,
                 reducer = PlayerReducer(),
                 playbackMediaSourceFactory = PlaybackMediaSourceFactory(context, ResourceDataSpecResolver(ResourceUrlResolver())),
                 preloadCoordinator = PlayerPreloadCoordinator(gateway),
                 playbackSessions = sessions,
                 hlsPlaybackGateway = gateway,
-                castController = cast
+                castController = cast,
+                network = network,
+                downloadManager = downloads
             )
         )
     }
 
     private suspend fun createDetail(): DetailViewModel = onMain {
-        own(DetailViewModel(FixtureDetailBizPort(video), DetailReducer(), cast, gateway, downloads, sessions))
+        own(DetailViewModel(FixtureDetailBizPort(video), DetailReducer(), cast, gateway, downloads, sessions, network))
     }
 
     private fun <T : ViewModel> own(viewModel: T): T {
@@ -521,8 +668,10 @@ class PlaybackDownloadIsolationTest {
         val releaseSecondSegment = CountDownLatch(1)
         val activeRequests = AtomicInteger()
         val unexpectedRequests = AtomicInteger()
+        val totalRequests = AtomicInteger()
 
         override fun intercept(chain: Interceptor.Chain): Response {
+            totalRequests.incrementAndGet()
             activeRequests.incrementAndGet()
             try {
                 val request = chain.request()
@@ -576,12 +725,17 @@ class PlaybackDownloadIsolationTest {
         }
     }
 
-    private class FixturePlayerBizPort(private val video: Video) : PlayerBizPort {
-        override suspend fun loadVideo(videoId: Long) = Result.success(video)
+    private class FixturePlayerBizPort(private val video: Video, private val downloaded: DownloadTask? = null) : PlayerBizPort {
+        var videoLoads = 0
+        override suspend fun loadVideo(videoId: Long): Result<Video> {
+            videoLoads++
+            return Result.success(video)
+        }
+        override suspend fun loadDownload(taskId: Long): DownloadTask? = downloaded?.takeIf { it.id == taskId }
         override suspend fun loadSavedProgress(videoId: Long, sourceKey: String, episodeIndex: Int): PlaybackProgress? = null
         override suspend fun saveProgress(
             videoId: Long, videoName: String, videoPic: String, sourceKey: String,
-            episodeIndex: Int, episodeTitle: String, positionMs: Long, durationMs: Long
+            episodeIndex: Int, episodeTitle: String, positionMs: Long, durationMs: Long, originalPositionMs: Long?
         ) = Unit
         override suspend fun markProgressCompleted(videoId: Long, sourceKey: String, episodeIndex: Int) = Unit
         override suspend fun loadPlayerSettings() = PlayerSettings(autoPlayNextEnabled = false)
@@ -590,7 +744,9 @@ class PlaybackDownloadIsolationTest {
 
     private class FixtureDetailBizPort(private val video: Video) : DetailBizPort {
         var latest: WatchHistoryItem? = null
+        var cached: Video? = null
         var videoLoads = 0
+        override suspend fun loadCachedVideo(videoId: Long): Video? = cached
         override suspend fun loadVideo(videoId: Long): Result<Video> {
             videoLoads++
             return Result.success(video)

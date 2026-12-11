@@ -39,4 +39,22 @@ class PlayerReducerTest {
         assertNull(reset.error)
         assertNull(reset.errorDetail)
     }
+
+    @Test
+    fun `keeps incomplete local download repair prompt across generic error resets`() {
+        val repair = reducer.reduce(
+            PlayerContract.UiState(),
+            PlayerContract.Mutation.DownloadRepairChanged(PlayerContract.DownloadRepair.Needed)
+        )
+        assertEquals(true, repair.downloadNeedsRepair)
+
+        val generic = reducer.reduce(repair, PlayerContract.Mutation.ErrorChanged("网络错误"))
+        assertEquals(true, generic.downloadNeedsRepair)
+
+        val cleared = reducer.reduce(
+            generic,
+            PlayerContract.Mutation.DownloadRepairChanged(null)
+        )
+        assertEquals(false, cleared.downloadNeedsRepair)
+    }
 }

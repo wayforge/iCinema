@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun SimpleErrorState(
     message: String,
-    onRetry: () -> Unit,
+    onRetry: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -33,8 +33,8 @@ internal fun SimpleErrorState(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
-        TextButton(onClick = onRetry) {
-            Text("重试")
+        if (onRetry != null) {
+            TextButton(onClick = onRetry) { Text("重试") }
         }
     }
 }

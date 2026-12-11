@@ -12,23 +12,37 @@ class HomeReducer @Inject constructor() {
                 current.copy(categories = mutation.categories)
             }
 
+            is HomeContract.Mutation.NetworkChanged -> current.copy(isOffline = mutation.isOffline)
+
             is HomeContract.Mutation.DiscoverLoadStarted -> {
                 val currentSection = current.discoverStates[mutation.categoryId]
                     ?: HomeContract.VideoSectionState()
-                val hasCachedVideos = currentSection.videos.isNotEmpty()
+                val hasContent = currentSection.hasLatestResult || currentSection.videos.isNotEmpty()
                 val nextSection = currentSection.copy(
-                    isLoading = mutation.page == 1 && !mutation.isRefresh && !hasCachedVideos,
-                    isBackgroundLoading = mutation.page == 1 && !mutation.isRefresh && hasCachedVideos,
+                    isLoading = mutation.page == 1 && !mutation.isRefresh && !hasContent,
+                    isBackgroundLoading = mutation.page == 1 && !mutation.isRefresh && hasContent,
                     isRefreshing = mutation.isRefresh,
                     isLoadingMore = mutation.page > 1,
                     error = null,
-                    currentPage = if (mutation.page > 1) currentSection.currentPage else 1,
-                    hasMorePages = if (mutation.page == 1) true else currentSection.hasMorePages
+                    showingPreviousLatestVideos = false,
+                    currentPage = currentSection.currentPage
                 )
                 current.copy(
                     discoverStates = current.discoverStates + (mutation.categoryId to nextSection),
                     selectedCategoryId = mutation.categoryId
                 )
+            }
+
+            is HomeContract.Mutation.LatestVideosRestored -> {
+                val currentSection = current.discoverStates[mutation.categoryId] ?: HomeContract.VideoSectionState()
+                val nextSection = currentSection.copy(
+                    videos = mutation.videos,
+                    isLoading = false,
+                    isBackgroundLoading = !currentSection.isRefreshing,
+                    hasLatestResult = true,
+                    hasMorePages = mutation.videos.isNotEmpty()
+                )
+                current.copy(discoverStates = current.discoverStates + (mutation.categoryId to nextSection))
             }
 
             is HomeContract.Mutation.DiscoverLoadSucceeded -> {
@@ -47,6 +61,8 @@ class HomeReducer @Inject constructor() {
                     isLoadingMore = false,
                     videos = mergedVideos,
                     error = null,
+                    hasLatestResult = true,
+                    showingPreviousLatestVideos = false,
                     currentPage = mutation.page,
                     hasMorePages = mutation.videos.isNotEmpty()
                 )
@@ -63,7 +79,8 @@ class HomeReducer @Inject constructor() {
                     isBackgroundLoading = false,
                     isRefreshing = false,
                     isLoadingMore = false,
-                    error = mutation.message
+                    error = mutation.message,
+                    showingPreviousLatestVideos = mutation.page == 1 && currentSection.hasLatestResult
                 )
                 current.copy(
                     discoverStates = current.discoverStates + (mutation.categoryId to nextSection)
@@ -78,23 +95,35 @@ class HomeReducer @Inject constructor() {
 
             is HomeContract.Mutation.SearchLoadStarted -> {
                 val sameQuery = mutation.query == current.searchState.query
+                val previous = if (sameQuery) current.searchState.results else HomeContract.VideoSectionState()
+                val showBackgroundProgress = mutation.page == 1 && !mutation.isRefresh && previous.hasLatestResult
                 current.copy(
                     searchState = current.searchState.copy(
                         query = mutation.query,
                         isSearching = true,
                         hasSearched = mutation.query.isNotBlank(),
-                        results = current.searchState.results.copy(
-                            videos = if (sameQuery) current.searchState.results.videos else emptyList(),
-                            isLoading = mutation.page == 1 && !mutation.isRefresh,
-                            isBackgroundLoading = false,
+                        results = previous.copy(
+                            isLoading = mutation.page == 1 && !mutation.isRefresh && !showBackgroundProgress,
+                            isBackgroundLoading = showBackgroundProgress,
                             isRefreshing = mutation.isRefresh,
                             isLoadingMore = mutation.page > 1,
                             error = null,
-                            currentPage = if (mutation.page > 1) current.searchState.results.currentPage else 1,
-                            hasMorePages = if (mutation.page == 1) true else current.searchState.results.hasMorePages
+                            showingPreviousLatestVideos = false
                         )
                     )
                 )
+            }
+
+            is HomeContract.Mutation.SearchResultsRestored -> {
+                if (mutation.query != current.searchState.query) return current
+                val search = current.searchState
+                current.copy(searchState = search.copy(results = search.results.copy(
+                    videos = mutation.videos,
+                    isLoading = false,
+                    isBackgroundLoading = !search.results.isRefreshing,
+                    hasLatestResult = true,
+                    hasMorePages = mutation.videos.isNotEmpty()
+                )))
             }
 
             is HomeContract.Mutation.SearchLoadSucceeded -> {
@@ -117,6 +146,7 @@ class HomeReducer @Inject constructor() {
                             isLoadingMore = false,
                             videos = mergedVideos,
                             error = null,
+                            hasLatestResult = true,
                             currentPage = mutation.page,
                             hasMorePages = mutation.videos.isNotEmpty()
                         )
@@ -134,7 +164,8 @@ class HomeReducer @Inject constructor() {
                             isBackgroundLoading = false,
                             isRefreshing = false,
                             isLoadingMore = false,
-                            error = mutation.message
+                            error = mutation.message,
+                            showingPreviousLatestVideos = current.searchState.results.hasLatestResult
                         )
                     )
                 )
@@ -188,6 +219,10 @@ class HomeReducer @Inject constructor() {
                 current.copy(
                     searchHistory = mutation.history
                 )
+            }
+
+            is HomeContract.Mutation.RecentSearchVideosChanged -> {
+                current.copy(recentSearchVideos = mutation.videos)
             }
 
             is HomeContract.Mutation.DownloadStatusChanged -> {

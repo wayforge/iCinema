@@ -1,18 +1,19 @@
 package com.icinema.pages.home.search
 
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import com.icinema.pages.home.HomeContract
 import com.icinema.pages.home.components.SimpleEmptyState
 import com.icinema.pages.home.components.VideoGrid
@@ -20,6 +21,7 @@ import com.icinema.pages.home.components.VideoGrid
 @Composable
 internal fun SearchPage(
     state: HomeContract.UiState,
+    searchInputModifier: Modifier,
     onRetry: () -> Unit,
     onSearch: (String) -> Unit,
     onSearchInputChange: (String) -> Unit,
@@ -27,23 +29,28 @@ internal fun SearchPage(
     onRefresh: () -> Unit,
     onClearSearch: () -> Unit,
     onClearSearchHistory: () -> Unit,
+    onClearRecentSearchVideos: () -> Unit,
     onVideoClick: (Long) -> Unit,
+    onSearchResultClick: (Long) -> Unit,
     onLoadMore: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val searchState = state.searchState
     val searchResults = searchState.results
     val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val showSearchResults = searchState.hasSearched || searchState.isSearching ||
         (searchResults.error != null && searchState.query.isNotBlank())
+    val showSaved = searchResults.showingPreviousLatestVideos || (state.isOffline && searchResults.hasLatestResult)
 
     Column(modifier = modifier.fillMaxSize()) {
         SearchInput(
             query = searchState.input,
+            showSubmit = searchState.input.isNotBlank() && searchState.input.trim() != searchState.query,
             onQueryChange = onSearchInputChange,
             onSearch = { onSearch(searchState.input) },
             onClearQuery = onClearSearch,
-            requestInitialFocus = !showSearchResults
+            fieldModifier = searchInputModifier
         )
 
         if (showSearchResults) {
@@ -56,9 +63,9 @@ internal fun SearchPage(
                     isLoadingMore = searchResults.isLoadingMore,
                     error = searchResults.error,
                     hasMorePages = searchResults.hasMorePages,
-                    onRetry = onRetry,
+                    onRetry = onRetry.takeUnless { state.isOffline },
                     onRefresh = onRefresh,
-                    onVideoClick = onVideoClick,
+                    onVideoClick = onSearchResultClick,
                     onLoadMore = onLoadMore,
                     emptyContent = {
                         SimpleEmptyState(
@@ -71,29 +78,47 @@ internal fun SearchPage(
                         )
                     },
                     modifier = Modifier.weight(1f),
-                    enablePullRefresh = true
+                    enablePullRefresh = true,
+                    isOffline = state.isOffline,
+                    showErrorInHeader = showSaved,
+                    header = {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("搜索结果", style = MaterialTheme.typography.titleMedium)
+                                if (showSaved) {
+                                    Text(
+                                        if (state.isOffline) "离线 · 显示上次结果" else "显示上次结果 · 暂未更新",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                            TextButton(onClick = {
+                                focusManager.clearFocus()
+                                keyboard?.hide()
+                                onClearSearch()
+                            }) { Text("返回历史") }
+                        }
+                    }
                 )
             }
         } else {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                SearchSuggestionSection(
-                    searchHistory = state.searchHistory.take(8),
-                    onQuickSearch = {
-                        onQuickSearch(it)
-                        focusManager.clearFocus()
-                    },
-                    onClearSearchHistory = onClearSearchHistory
-                )
-                Box(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 48.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    SimpleEmptyState(
-                        title = "输入片名，开始观看",
-                        subtitle = "使用完整片名或更短的关键词"
-                    )
-                }
-            }
+            SearchSuggestionSection(
+                recentVideos = state.recentSearchVideos,
+                searchHistory = state.searchHistory.take(8),
+                onVideoClick = onVideoClick,
+                onQuickSearch = {
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                    onQuickSearch(it)
+                },
+                onClearRecentVideos = onClearRecentSearchVideos,
+                onClearSearchHistory = onClearSearchHistory,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }

@@ -2,6 +2,8 @@ package com.icinema.di
 
 import com.google.gson.Gson
 import com.icinema.data.api.CmsApiService
+import com.icinema.data.local.VideoSnapshots
+import com.icinema.data.network.NetworkStatus
 import com.icinema.data.network.ResourceDomainInterceptor
 import com.icinema.data.network.ResourceUrlResolver
 import com.icinema.data.repository.CmsRepositoryImpl
@@ -92,6 +94,8 @@ object ICinemaModule {
         favoriteDao: com.icinema.data.local.dao.FavoriteDao,
         searchHistoryDao: com.icinema.data.local.dao.SearchHistoryDao,
         downloadTaskDao: com.icinema.data.local.dao.DownloadTaskDao,
+        videoSnapshots: VideoSnapshots,
+        network: NetworkStatus,
         @Named("session_prefs") sessionPrefs: SharedPreferences
     ): ICmsRepository {
         return CmsRepositoryImpl(
@@ -101,7 +105,9 @@ object ICinemaModule {
             favoriteDao,
             searchHistoryDao,
             downloadTaskDao,
-            sessionPrefs
+            sessionPrefs,
+            videoSnapshots,
+            network
         )
     }
 }

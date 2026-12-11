@@ -33,11 +33,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.icinema.data.network.NetworkStatus
 import com.icinema.pages.player.core.PlaybackMediaSourceFactory
 import com.icinema.pages.player.core.hls.HlsPlaybackGateway
 import com.icinema.ui.theme.enableICinemaEdgeToEdge
@@ -49,6 +52,7 @@ import javax.inject.Inject
 class HlsAdClipPreviewActivity : ComponentActivity() {
     @Inject lateinit var playbackMediaSourceFactory: PlaybackMediaSourceFactory
     @Inject lateinit var hlsPlaybackGateway: HlsPlaybackGateway
+    @Inject lateinit var network: NetworkStatus
 
     companion object {
         private const val EXTRA_SEGMENT_URL = "extra_segment_url"
@@ -92,6 +96,7 @@ class HlsAdClipPreviewActivity : ComponentActivity() {
                         segmentUrl = segmentUrl,
                         playbackMediaSourceFactory = playbackMediaSourceFactory,
                         hlsPlaybackGateway = hlsPlaybackGateway,
+                        online = network.online.collectAsStateWithLifecycle().value,
                         onBack = { finish() }
                     )
                 }
@@ -108,13 +113,16 @@ private fun HlsAdClipPreviewScreen(
     segmentUrl: String,
     playbackMediaSourceFactory: PlaybackMediaSourceFactory,
     hlsPlaybackGateway: HlsPlaybackGateway,
+    online: Boolean,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     var playbackUrl by remember(playlistUrl, segmentUrl) { mutableStateOf<String?>(null) }
     var errorMessage by remember(playlistUrl, segmentUrl) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(playlistUrl, segmentUrl) {
+    LaunchedEffect(playlistUrl, segmentUrl, online) {
+        if (playbackUrl != null) return@LaunchedEffect
+        errorMessage = null
         hlsPlaybackGateway.prepareSegmentPreview(playlistUrl, segmentUrl)
             .onSuccess { playbackUrl = it }
             .onFailure { errorMessage = it.message ?: "广告片段准备失败" }
@@ -178,7 +186,7 @@ private fun HlsAdClipPreviewScreen(
                     update = { it.player = player },
                     modifier = Modifier.fillMaxSize()
                 )
-                errorMessage != null -> Text(errorMessage.orEmpty())
+                errorMessage != null -> Text(errorMessage.orEmpty(), color = Color.White, modifier = Modifier.padding(20.dp))
                 else -> CircularProgressIndicator()
             }
         }

@@ -2,6 +2,7 @@ package com.icinema.pages.download
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.icinema.data.network.NetworkStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
@@ -15,16 +16,20 @@ import kotlinx.coroutines.launch
 
 @HiltViewModel
 class DownloadViewModel @Inject constructor(
-    private val downloadManager: EpisodeDownloadManager
+    private val downloadManager: EpisodeDownloadManager,
+    network: NetworkStatus
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(DownloadContract.UiState())
+    private val _uiState = MutableStateFlow(DownloadContract.UiState(isOffline = !network.online.value))
     val uiState: StateFlow<DownloadContract.UiState> = _uiState.asStateFlow()
 
     private val _uiEffect = Channel<DownloadContract.UiEffect>(Channel.BUFFERED)
     val uiEffect: Flow<DownloadContract.UiEffect> = _uiEffect.receiveAsFlow()
 
     init {
+        viewModelScope.launch {
+            network.online.collect { online -> _uiState.update { it.copy(isOffline = !online) } }
+        }
         viewModelScope.launch {
             downloadManager.tasks.collect { tasks ->
                 _uiState.update {
@@ -54,8 +59,13 @@ class DownloadViewModel @Inject constructor(
                 emit("已暂停")
             }
             is DownloadContract.UiIntent.Resume -> {
+                val needsRepair = _uiState.value.tasks.any { it.id == intent.taskId && it.needsRepair }
                 downloadManager.resume(intent.taskId)
-                emit("继续下载")
+                emit(when {
+                    _uiState.value.isOffline -> "已排队，联网后继续下载"
+                    needsRepair -> "已加入下载队列"
+                    else -> "继续下载"
+                })
             }
             is DownloadContract.UiIntent.Play -> {
                 val task = _uiState.value.tasks.firstOrNull { it.id == intent.taskId }
@@ -65,6 +75,7 @@ class DownloadViewModel @Inject constructor(
                 }
                 _uiEffect.trySend(
                     DownloadContract.UiEffect.OpenPlayer(
+                        taskId = task.id,
                         videoId = task.videoId,
                         sourceKey = task.sourceKey.takeIf { it.isNotBlank() },
                         episodeIndex = task.episodeIndex
@@ -83,8 +94,9 @@ class DownloadViewModel @Inject constructor(
             }
             DownloadContract.UiIntent.ConfirmClearAll -> {
                 _uiState.update { it.copy(confirmClear = false) }
-                downloadManager.clearAllTasksAndCache()
-                emit("已清空下载任务与本地缓存")
+                downloadManager.clearAllTasksAndCache { result ->
+                    emit(if (result.isSuccess) "已清空下载任务与本地缓存" else "清空失败，请重试")
+                }
             }
         }
     }

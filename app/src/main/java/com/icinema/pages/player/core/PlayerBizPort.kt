@@ -6,11 +6,13 @@ import com.icinema.data.local.dao.PlaybackHistoryDao
 import com.icinema.data.local.entity.PlaybackHistoryEntity
 import com.icinema.data.repository.ICmsRepository
 import com.icinema.domain.model.Video
+import com.icinema.domain.model.DownloadTask
 import javax.inject.Inject
 
 data class PlaybackProgress(
     val positionMs: Long,
-    val durationMs: Long
+    val durationMs: Long,
+    val originalPositionMs: Long? = null
 )
 
 data class PlayerSettings(
@@ -21,6 +23,9 @@ data class PlayerSettings(
 
 interface PlayerBizPort {
     suspend fun loadVideo(videoId: Long): Result<Video>
+    suspend fun loadCachedVideo(videoId: Long): Video? = null
+    suspend fun loadDownload(taskId: Long): DownloadTask? = null
+    suspend fun loadDownloadedEpisode(videoId: Long, sourceKey: String, episodeIndex: Int): DownloadTask? = null
 
     suspend fun loadSavedProgress(
         videoId: Long,
@@ -36,7 +41,8 @@ interface PlayerBizPort {
         episodeIndex: Int,
         episodeTitle: String,
         positionMs: Long,
-        durationMs: Long
+        durationMs: Long,
+        originalPositionMs: Long? = null
     )
 
     suspend fun markProgressCompleted(
@@ -59,13 +65,19 @@ class RepositoryPlayerBizPort @Inject constructor(
         return repository.getVideoDetail(videoId)
     }
 
+    override suspend fun loadCachedVideo(videoId: Long): Video? = repository.getCachedVideoDetail(videoId)
+    override suspend fun loadDownload(taskId: Long): DownloadTask? = repository.getDownloadTask(taskId)
+    override suspend fun loadDownloadedEpisode(videoId: Long, sourceKey: String, episodeIndex: Int): DownloadTask? =
+        repository.getDownloadedEpisode(videoId, sourceKey, episodeIndex)
+
     override suspend fun loadSavedProgress(
         videoId: Long,
         sourceKey: String,
         episodeIndex: Int
     ): PlaybackProgress? {
         return playbackHistoryDao.getPlaybackHistory(videoId, sourceKey, episodeIndex)
-            ?.let { PlaybackProgress(positionMs = it.positionMs, durationMs = it.durationMs) }
+            ?.takeUnless { it.completed }
+            ?.let { PlaybackProgress(it.positionMs, it.durationMs, it.originalPositionMs) }
     }
 
     override suspend fun saveProgress(
@@ -76,7 +88,8 @@ class RepositoryPlayerBizPort @Inject constructor(
         episodeIndex: Int,
         episodeTitle: String,
         positionMs: Long,
-        durationMs: Long
+        durationMs: Long,
+        originalPositionMs: Long?
     ) {
         playbackHistoryDao.insert(
             PlaybackHistoryEntity(
@@ -89,7 +102,8 @@ class RepositoryPlayerBizPort @Inject constructor(
                 positionMs = positionMs,
                 durationMs = durationMs,
                 updatedAt = System.currentTimeMillis(),
-                completed = false
+                completed = false,
+                originalPositionMs = originalPositionMs
             )
         )
     }
@@ -146,7 +160,8 @@ class FakePlayerBizPort @Inject constructor() : PlayerBizPort {
         episodeIndex: Int,
         episodeTitle: String,
         positionMs: Long,
-        durationMs: Long
+        durationMs: Long,
+        originalPositionMs: Long?
     ) = Unit
 
     override suspend fun markProgressCompleted(

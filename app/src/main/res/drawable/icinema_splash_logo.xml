@@ -1,22 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="96dp"
-    android:height="96dp"
-    android:viewportWidth="96"
-    android:viewportHeight="96">
+    android:width="@dimen/brand_splash_logo_size"
+    android:height="@dimen/brand_splash_logo_size"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
     <group
-        android:pivotX="48"
-        android:pivotY="48"
-        android:scaleX="0.78"
-        android:scaleY="0.78">
+        android:translateX="17.5"
+        android:translateY="14"
+        android:scaleX="0.5"
+        android:scaleY="0.5">
         <path
-            android:fillColor="#00000000"
-            android:pathData="M70,28 A30,30 0,1 0,70 68"
-            android:strokeWidth="11"
-            android:strokeLineCap="round"
-            android:strokeColor="#FFFFFFFF" />
+            android:fillColor="@color/brand_primary"
+            android:pathData="@string/brand_splash_ribbon_path" />
         <path
-            android:fillColor="#FFFFFFFF"
-            android:pathData="M42,33 L42,63 L68,48 Z" />
+            android:fillColor="@color/brand_fold"
+            android:pathData="@string/brand_splash_fold_path" />
+        <path
+            android:fillColor="@color/brand_primary"
+            android:pathData="@string/brand_splash_play_path" />
     </group>
 </vector>

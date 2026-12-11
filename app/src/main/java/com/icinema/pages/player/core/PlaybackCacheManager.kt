@@ -14,18 +14,25 @@ class PlaybackCacheManager @Inject constructor(
         File(context.noBackupFilesDir, "hls-proxy").also { it.mkdirs() }
     }
 
-    /** No automatic size cap; user clears from download management. */
-    val maxCacheBytes: Long = Long.MAX_VALUE
+    /** Budget applies to new automatic data; protected downloads are excluded. */
+    val maxCacheBytes: Long = 512L * 1024L * 1024L
+
+    @Volatile private var sizeBytes: (() -> Long)? = null
+    @Volatile private var clearCache: (() -> Unit)? = null
+
+    internal fun bindCache(sizeBytes: () -> Long, clear: () -> Unit) {
+        this.sizeBytes = sizeBytes
+        clearCache = clear
+    }
 
     fun cacheSizeBytes(): Long {
-        val root = hlsCacheDir
-        if (!root.exists()) return 0L
-        return root.walkTopDown()
-            .filter { it.isFile }
-            .sumOf { it.length() }
+        // HlsPersistentCache builds its index on IO and maintains this snapshot on mutations.
+        // Until that first scan completes, the snapshot is zero rather than UI-thread disk IO.
+        return sizeBytes?.invoke() ?: 0L
     }
 
     fun clearAll(): Boolean {
+        clearCache?.let { clear -> return runCatching { clear(); true }.getOrDefault(false) }
         val root = hlsCacheDir
         if (!root.exists()) return true
         return root.deleteRecursively().also {

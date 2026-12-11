@@ -1,5 +1,12 @@
 package com.icinema.pages.player.core.hls
 
+internal object HlsProxyFailure {
+    const val HEADER = "X-iCinema-Hls-Failure"
+    const val EXPIRED = "upstream-url-expired"
+    const val OFFLINE_MISS = "offline-cache-miss"
+    val expiredStatusCodes = setOf(401, 403, 404, 410)
+}
+
 enum class HlsIngestPhase {
     Idle,
     Ingesting,
@@ -27,7 +34,8 @@ data class HlsPrepareResult(
     val playbackUrl: String,
     val originUrl: String,
     val target: HlsProxyTarget,
-    val progress: HlsIngestProgress
+    val progress: HlsIngestProgress,
+    val timeline: HlsPlaybackTimeline? = null
 )
 
 /**

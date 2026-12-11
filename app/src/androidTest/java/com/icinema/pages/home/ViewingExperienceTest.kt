@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -155,7 +156,7 @@ class ViewingExperienceTest {
     @Test
     fun compactDarkHomeKeepsSearchAndLibraryAccessibleWithLargeText() {
         showHome(compactDark = true)
-        compose.onNodeWithText("搜索影片").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("搜索影片").assertIsDisplayed().performClick()
         compose.onNodeWithContentDescription("搜索关键词").assertIsDisplayed()
         compose.onNodeWithText("片库").performClick()
         compose.onNodeWithText("我的收藏").assertIsDisplayed()
@@ -177,11 +178,38 @@ class ViewingExperienceTest {
     }
 
     @Test
+    fun offlineHomeKeepsSavedCardsWithoutARetryButton() {
+        showHome(HomeContract.UiState(
+            isOffline = true,
+            discoverStates = mapOf(null to HomeContract.VideoSectionState(videos = listOf(video), hasLatestResult = true))
+        ))
+        compose.onNodeWithText("离线 · 显示上次内容").assertIsDisplayed()
+        compose.onNodeWithText("测试影片").assertIsDisplayed()
+        compose.onNodeWithText("重试").assertDoesNotExist()
+    }
+
+    @Test
+    fun offlineDetailShowsLastDetailsOrExplainsMissingContentWithoutRetry() {
+        var state by mutableStateOf(DetailContract.UiState(isOffline = true))
+        compose.setContent {
+            iCinemaTheme {
+                DetailContent(state, onBackClick = {}, onIntent = {}, onOpenPlayer = { _, _ -> })
+            }
+        }
+        compose.onNodeWithText("还没有保存这部影片的详情").assertIsDisplayed()
+        compose.onNodeWithText("重试").assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(video = video, selectedPlaySource = "source-a") }
+        compose.onNodeWithText("测试影片").assertIsDisplayed()
+        compose.onNodeWithText("离线 · 显示上次详情，已缓存的剧集仍可播放").assertIsDisplayed()
+        compose.onNodeWithText("重试").assertDoesNotExist()
+    }
+
+    @Test
     fun networkFailureKeepsHomeSearchAvailable() {
         showHome(HomeContract.UiState(discoverStates = mapOf(
             null to HomeContract.VideoSectionState(error = "网络连接失败")
         )))
-        compose.onNodeWithText("搜索影片").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("搜索影片").assertIsDisplayed().performClick()
         compose.onNodeWithContentDescription("搜索关键词").assertIsDisplayed()
     }
 
@@ -214,14 +242,55 @@ class ViewingExperienceTest {
     }
 
     @Test
-    fun homeSearchEntryOpensSearchAndSubmitsInput() {
+    fun homeSearchIconFocusesInputAndBottomTabDoesNotReopenIt() {
         var submitted = ""
         showHome(onSearch = { submitted = it })
-        compose.onNodeWithText("搜索影片").performClick()
-        compose.onNodeWithText("输入片名，开始观看").assertIsDisplayed()
-        compose.onNodeWithContentDescription("搜索关键词").performTextInput("三体")
+        compose.onNodeWithText("搜索影片").assertDoesNotExist()
+        compose.onNodeWithContentDescription("搜索影片").performClick()
+        compose.onNodeWithText("输入片名或关键词，找一部想看的影片。").assertIsDisplayed()
+        compose.onNodeWithContentDescription("搜索关键词").assertIsFocused().performTextInput("三体")
         compose.onNodeWithContentDescription("提交搜索").performClick()
+        compose.onNodeWithContentDescription("搜索关键词").assertIsNotFocused()
         compose.runOnIdle { assertEquals("三体", submitted) }
+
+        compose.onNodeWithText("首页").performClick()
+        compose.onNodeWithText("搜索").performClick()
+        compose.onNodeWithContentDescription("搜索关键词").assertIsNotFocused()
+    }
+
+    @Test
+    fun recentFilmsOpenDirectlyAndCanBeClearedWithoutClearingKeywords() {
+        var opened: Long? = null
+        showHome(
+            state = HomeContract.UiState(searchHistory = listOf("科幻"), recentSearchVideos = listOf(video)),
+            initialTab = HomeTab.Search,
+            onVideo = { opened = it }
+        )
+
+        compose.onNodeWithText("最近打开").assertIsDisplayed()
+        compose.onNodeWithText("测试影片").performClick()
+        compose.runOnIdle { assertEquals(video.id, opened) }
+        compose.onNodeWithContentDescription("清空最近打开的影片").performClick()
+        compose.onNodeWithText("确认清空").performClick()
+
+        compose.onNodeWithText("最近打开").assertDoesNotExist()
+        compose.onNodeWithText("科幻").assertIsDisplayed()
+    }
+
+    @Test
+    fun searchResultClickUsesTheRecordingEntryPoint() {
+        var opened: Long? = null
+        showHome(
+            state = HomeContract.UiState(searchState = HomeContract.SearchSectionState(
+                input = "测试", query = "测试", hasSearched = true,
+                results = HomeContract.VideoSectionState(videos = listOf(video))
+            )),
+            initialTab = HomeTab.Search,
+            onSearchResult = { opened = it }
+        )
+
+        compose.onNodeWithText("测试影片").performClick()
+        compose.runOnIdle { assertEquals(video.id, opened) }
     }
 
     @Test
@@ -274,7 +343,7 @@ class ViewingExperienceTest {
     fun homeWithNoHistoryDoesNotShowEmptyContinueWatchingPanel() {
         showHome()
         compose.onNodeWithText("继续观看").assertDoesNotExist()
-        compose.onNodeWithText("搜索影片").assertIsDisplayed()
+        compose.onNodeWithContentDescription("搜索影片").assertIsDisplayed()
     }
 
     @Test
@@ -328,6 +397,8 @@ class ViewingExperienceTest {
         onHistory: () -> Unit = {},
         onDownloads: () -> Unit = {},
         onClearHistory: () -> Unit = {},
+        onVideo: (Long) -> Unit = {},
+        onSearchResult: (Long) -> Unit = {},
         compactDark: Boolean = false
     ) {
         compose.setContent {
@@ -338,10 +409,12 @@ class ViewingExperienceTest {
                     state = ui, selectedTab = tab,
                     snackbarHostState = remember { SnackbarHostState() },
                     onTabSelected = { tab = it }, onRetryDiscover = {}, onRetrySearch = {},
-                    onVideoClick = {}, onRefreshDiscover = {}, onRefreshSearch = {},
+                    onVideoClick = onVideo, onSearchResultClick = onSearchResult,
+                    onRefreshDiscover = {}, onRefreshSearch = {},
                     onCategorySelected = {}, onSearch = onSearch,
                     onSearchInputChange = { ui = ui.copy(searchState = ui.searchState.copy(input = it)) },
                     onQuickSearch = onSearch, onClearSearch = {}, onClearSearchHistory = onClearHistory,
+                    onClearRecentSearchVideos = { ui = ui.copy(recentSearchVideos = emptyList()) },
                     onOpenCategoryEditor = {}, onOpenHistory = onHistory, onOpenFavorite = onFavorite,
                     onOpenDownloads = onDownloads,
                     onContinueWatchingClick = onContinue,

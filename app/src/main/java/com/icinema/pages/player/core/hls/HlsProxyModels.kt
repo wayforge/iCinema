@@ -18,7 +18,8 @@ data class HlsRewriteResult(
 data class HlsMediaSegment(
     val url: String,
     val durationSeconds: Double?,
-    val startSeconds: Double?
+    val startSeconds: Double?,
+    val requiredResources: Set<String> = emptySet()
 )
 
 data class HlsResolvedMediaSegment(

@@ -68,6 +68,10 @@ fun HomeScreen(
             }
         },
         onVideoClick = onVideoClick,
+        onSearchResultClick = { videoId ->
+            onVideoClick(videoId)
+            viewModel.recordOpenedSearchResult(videoId)
+        },
         onRefreshDiscover = { categoryId ->
             viewModel.handleIntent(HomeContract.UiIntent.RefreshDiscoverCategory(categoryId))
         },
@@ -89,6 +93,9 @@ fun HomeScreen(
         },
         onClearSearchHistory = {
             viewModel.handleIntent(HomeContract.UiIntent.ClearSearchHistory)
+        },
+        onClearRecentSearchVideos = {
+            viewModel.handleIntent(HomeContract.UiIntent.ClearRecentSearchVideos)
         },
         onOpenCategoryEditor = onOpenCategoryEditor,
         onOpenHistory = onOpenHistory,

@@ -1,0 +1,75 @@
+<style>
+  .brand-intro{max-width:760px;margin:0 0 30px}.brand-intro h2{font-size:32px;letter-spacing:-1px;margin-bottom:12px}.brand-intro p{line-height:1.8;opacity:.7}
+  .brand-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px}.brand-card{border:1px solid #ffffff24;border-radius:18px;overflow:hidden;cursor:pointer;transition:transform .18s,border-color .18s;background:#15191d;color:#f6f7f8}.brand-card:hover{transform:translateY(-4px);border-color:#ffffff80}.brand-card.selected{outline:3px solid #80d4c6;outline-offset:3px}
+  .brand-stage{height:290px;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;gap:16px}.brand-stage .mark{width:150px;height:150px}.brand-number{position:absolute;top:18px;left:20px;font-size:11px;letter-spacing:2px;opacity:.55}.brand-name{font-family:Arial,sans-serif;font-size:22px;font-weight:750;letter-spacing:-.6px}.brand-caption{position:absolute;bottom:17px;font-size:9px;letter-spacing:3px;opacity:.55}
+  .brand-meta{padding:20px 22px 23px}.brand-meta h3{font-size:17px;margin:0 0 10px}.brand-meta p{font-size:13px;line-height:1.75;color:#b8c2cb;margin:0 0 15px;min-height:46px}.brand-motion{font-size:12px;line-height:1.7;color:#d7e0e5;border-top:1px solid #ffffff17;padding-top:13px}.brand-motion b{color:#80d4c6;font-weight:600}.brand-specimens{display:flex;align-items:center;gap:12px;margin:16px 0 0}.brand-specimens span{font-size:10px;color:#82919d;margin-left:auto}.brand-tile{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:#f6f7f8;color:#181c22}.brand-tile.dark{background:#090d12;color:#fff}.brand-tile svg{width:28px;height:28px}
+  .brand-footnote{margin-top:28px;padding:20px 24px;border:1px solid #ffffff24;border-radius:12px;line-height:1.8;font-size:13px;opacity:.8}@media(max-width:1000px){.brand-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:620px){.brand-grid{grid-template-columns:1fr}.brand-stage{height:260px}}
+</style>
+
+<svg width="0" height="0" aria-hidden="true" style="position:absolute;overflow:hidden"><defs>
+  <symbol id="ribbon" viewBox="0 0 160 160">
+    <path d="M122 31H62L22 71v58h60l40-40H63V71h40z" fill="currentColor"/>
+    <path d="M63 89h59L82 129H22z" fill="#000" opacity=".2"/>
+    <path d="M92 63l32 18-32 18z" fill="currentColor"/>
+  </symbol>
+  <symbol id="aperture" viewBox="0 0 160 160">
+    <g fill="currentColor">
+      <path id="blade" d="M80 17l51 29-17 29-34-20-31 0z"/>
+      <use href="#blade" transform="rotate(60 80 80)"/><use href="#blade" transform="rotate(120 80 80)"/><use href="#blade" transform="rotate(180 80 80)"/><use href="#blade" transform="rotate(240 80 80)"/><use href="#blade" transform="rotate(300 80 80)"/>
+    </g>
+  </symbol>
+  <symbol id="ticket" viewBox="0 0 160 160">
+    <path d="M31 32h98a9 9 0 0 1 9 9v25a14 14 0 0 0 0 28v25a9 9 0 0 1-9 9H31a9 9 0 0 1-9-9V94a14 14 0 0 0 0-28V41a9 9 0 0 1 9-9zM64 54v52l44-26z" fill="currentColor" fill-rule="evenodd"/>
+  </symbol>
+  <symbol id="ligature" viewBox="0 0 160 160">
+    <circle cx="42" cy="35" r="13" fill="currentColor"/>
+    <path d="M29 61h26v65H29zM72 22h45v25H96v54h21v25H72z" fill="currentColor"/>
+    <path d="M105 55l39 23-39 23z" fill="currentColor"/>
+  </symbol>
+  <symbol id="spark" viewBox="0 0 160 160">
+    <path d="M80 11l20 42 49 27-49 22-20 47-22-47L11 80l47-27zM69 57v46l37-23z" fill="currentColor" fill-rule="evenodd"/>
+  </symbol>
+  <symbol id="beam" viewBox="0 0 160 160">
+    <path d="M25 39h24v82H25zM63 51l29-13v84l-29-13zM105 32l32-15v126l-32-15z" fill="currentColor"/>
+  </symbol>
+</defs></svg>
+
+<div class="brand-intro">
+  <div style="font-size:11px;letter-spacing:3px;opacity:.5;margin-bottom:12px">iCINEMA / BRAND EXPLORATION / 02</div>
+  <h2>再看六种，先选一个记得住的形状。</h2>
+  <p>这次把轮廓差异拉开：折叠胶片、镜头光圈、电影票根、字母组合、开场星芒、放映光束。每款附上黑白小图，方便判断它作为桌面图标是否仍然清晰。</p>
+</div>
+
+<div class="brand-grid" data-multiselect>
+  <article class="brand-card" data-choice="04-folded-film" onclick="toggleSelect(this)">
+    <div class="brand-stage" style="background:#f86645;color:#261512"><span class="brand-number">04 / FOLDED FILM</span><svg class="mark" role="img" aria-label="折叠胶片"><use href="#ribbon"/></svg><div class="brand-name">iCinema</div><span class="brand-caption">THE NEXT FRAME</span></div>
+    <div class="brand-meta"><h3>04 · 折叠胶片</h3><p>胶片折成一道有棱角的 C，右侧带播放切口。珊瑚橙底，远看也有很强的识别度。</p><div class="brand-motion"><b>动画构思</b>　胶片带折合成标志，随后横向展开为首页的海报区域。</div><div class="brand-specimens"><div class="brand-tile"><svg><use href="#ribbon"/></svg></div><div class="brand-tile dark"><svg><use href="#ribbon"/></svg></div><span>锐利 · 动感 · 个性</span></div></div>
+  </article>
+
+  <article class="brand-card" data-choice="05-aperture" onclick="toggleSelect(this)">
+    <div class="brand-stage" style="background:#15171a;color:#e8bf72"><span class="brand-number">05 / APERTURE</span><svg class="mark" role="img" aria-label="镜头光圈"><use href="#aperture"/></svg><div class="brand-name" style="color:#f0e7d8;letter-spacing:4px;font-size:19px">iCINEMA</div><span class="brand-caption">FOCUS ON THE STORY</span></div>
+    <div class="brand-meta"><h3>05 · 镜头光圈</h3><p>六片几何叶片围合成镜头，强调电影器材的精密感。黑金克制，更接近影院品牌。</p><div class="brand-motion"><b>动画构思</b>　叶片轻旋后打开，中心透出首页，外圈顺势退出画面。</div><div class="brand-specimens"><div class="brand-tile"><svg><use href="#aperture"/></svg></div><div class="brand-tile dark"><svg><use href="#aperture"/></svg></div><span>精密 · 影院 · 沉稳</span></div></div>
+  </article>
+
+  <article class="brand-card" data-choice="06-ticket" onclick="toggleSelect(this)">
+    <div class="brand-stage" style="background:#bdebd9;color:#103e37"><span class="brand-number">06 / ADMIT ONE</span><svg class="mark" style="transform:rotate(-10deg)" role="img" aria-label="电影票根"><use href="#ticket"/></svg><div class="brand-name">iCinema<span style="font-size:11px;vertical-align:top;margin-left:3px">®</span></div><span class="brand-caption">YOUR SEAT IS READY</span></div>
+    <div class="brand-meta"><h3>06 · 一张电影票</h3><p>票根缺口加镂空播放键，一眼能联想到电影。轮廓亲切，薄荷绿也能衔接现有界面。</p><div class="brand-motion"><b>动画构思</b>　票根轻轻转正，再展开成银幕，首页内容从票面里显现。</div><div class="brand-specimens"><div class="brand-tile"><svg><use href="#ticket"/></svg></div><div class="brand-tile dark"><svg><use href="#ticket"/></svg></div><span>亲切 · 直观 · 轻快</span></div></div>
+  </article>
+
+  <article class="brand-card" data-choice="07-ic-monogram" onclick="toggleSelect(this)">
+    <div class="brand-stage" style="background:#101e22;color:#88deca"><span class="brand-number">07 / THE MONOGRAM</span><svg class="mark" role="img" aria-label="iC 字母组合"><use href="#ligature"/></svg><div class="brand-name" style="color:#e2f1ec">iCinema</div><span class="brand-caption">MADE FOR YOUR SCREEN</span></div>
+    <div class="brand-meta"><h3>07 · iC 字母章</h3><p>把 i、C 和播放键收进同一个标志。平面、大块、没有发光效果，适合长期用作应用图标。</p><div class="brand-motion"><b>动画构思</b>　圆点落位，字母骨架展开；播放键向右带出首页，留下小号品牌字标。</div><div class="brand-specimens"><div class="brand-tile"><svg><use href="#ligature"/></svg></div><div class="brand-tile dark"><svg><use href="#ligature"/></svg></div><span>简洁 · 品牌感 · 耐看</span></div></div>
+  </article>
+
+  <article class="brand-card" data-choice="08-opening-spark" onclick="toggleSelect(this)">
+    <div class="brand-stage" style="background:#e8e1f4;color:#6a36c9"><span class="brand-number">08 / OPENING SPARK</span><svg class="mark" role="img" aria-label="开场星芒"><use href="#spark"/></svg><div class="brand-name" style="font-weight:900;font-style:italic">iCinema</div><span class="brand-caption">SOMETHING WORTH WATCHING</span></div>
+    <div class="brand-meta"><h3>08 · 开场星芒</h3><p>尖角星芒里藏一个播放键，像一瞬间亮起的放映光。更年轻、有活力，也更适合做动效记忆点。</p><div class="brand-motion"><b>动画构思</b>　星芒短促亮起，镂空播放键放大成视窗，首页从窗口中露出。</div><div class="brand-specimens"><div class="brand-tile"><svg><use href="#spark"/></svg></div><div class="brand-tile dark"><svg><use href="#spark"/></svg></div><span>醒目 · 年轻 · 有张力</span></div></div>
+  </article>
+
+  <article class="brand-card" data-choice="09-projection" onclick="toggleSelect(this)">
+    <div class="brand-stage" style="background:#ffc940;color:#20211f"><span class="brand-number">09 / PROJECTION</span><svg class="mark" role="img" aria-label="放映光束"><use href="#beam"/></svg><div class="brand-name" style="letter-spacing:3px;font-size:19px">iCINEMA</div><span class="brand-caption">LET THE PICTURE BEGIN</span></div>
+    <div class="brand-meta"><h3>09 · 放映光束</h3><p>三道向外展开的光面，像放映机通往银幕的光束。形状最抽象，但黄色桌面图标很醒目。</p><div class="brand-motion"><b>动画构思</b>　三道光面依次点亮并向外铺开，变成首页的内容层。</div><div class="brand-specimens"><div class="brand-tile"><svg><use href="#beam"/></svg></div><div class="brand-tile dark"><svg><use href="#beam"/></svg></div><span>大胆 · 抽象 · 高辨识度</span></div></div>
+  </article>
+</div>
+
+<div class="brand-footnote">我更建议先比较 <b>04 的折叠轮廓</b>、<b>07 的字母组合</b> 和 <b>08 的星芒</b>：它们的外形差异最大，也有清楚的变形起点。图形与颜色可以分开选择；英文小字仅用于构思排版。当前为视觉草稿，动画部分是动作描述，尚未接入应用。</div>

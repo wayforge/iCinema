@@ -142,13 +142,14 @@ class HlsManifestRewriterTest {
     fun `drops known ad urls from media playlist while keeping content`() {
         val playlist = """
             #EXTM3U
-            #EXT-X-KEY:METHOD=AES-128,URI="keys/file.key"
+            #EXT-X-KEY:METHOD=AES-128,URI="keys/file.key",IV=0x00000000000000000000000000000001
             #EXTINF:6.0,
             content_000.ts
             #EXTINF:6.0,
             ad_break_001.ts
             #EXTINF:6.0,
             content_001.ts
+            #EXT-X-ENDLIST
         """.trimIndent()
 
         val result = rewriter.rewrite(
@@ -173,6 +174,21 @@ class HlsManifestRewriterTest {
     }
 
     @Test
+    fun `does not cut segments when sequence numbers or implicit byte offsets are required`() {
+        val root = "https://origin.example.com/vod/index.m3u8"
+        val ad = "https://origin.example.com/vod/ad.ts"
+        val headers = listOf(
+            "#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\"",
+            "#EXT-X-BYTERANGE:188@0"
+        )
+        headers.forEach { header ->
+            val playlist = "#EXTM3U\n$header\n#EXTINF:4,\nad.ts\n#EXTINF:4,\ncontent.ts\n#EXT-X-ENDLIST"
+            val result = rewriter.rewrite(root, playlist, setOf(ad)) { url, _ -> url }
+            assertTrue(result.playlist.contains(ad))
+        }
+    }
+
+    @Test
     fun `drops all known ad urls after download classification`() {
         val playlist = """
             #EXTM3U
@@ -190,6 +206,7 @@ class HlsManifestRewriterTest {
             ad-5.ts
             #EXTINF:6.0,
             content-2.ts
+            #EXT-X-ENDLIST
         """.trimIndent()
         val ads = (1..5).map { "https://origin.example.com/vod/ad-$it.ts" }.toSet()
 

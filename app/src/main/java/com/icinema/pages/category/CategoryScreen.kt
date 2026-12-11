@@ -98,9 +98,9 @@ internal fun CategoryContent(
             }
             state.categories.isEmpty() -> LibraryEmptyState(
                 icon = Icons.Outlined.Category,
-                title = if (state.error != null) "分类加载失败" else "暂无可用分类",
-                subtitle = state.error ?: "当前片源暂未提供分类，可以稍后重试。",
-                onRetry = { onIntent(CategoryContract.UiIntent.Load) },
+                title = if (state.isOffline) "还没有本地分类" else "暂无可用分类",
+                subtitle = if (state.isOffline) "联网后会自动加载分类" else state.error ?: "当前片源暂未提供分类。",
+                onRetry = if (!state.isOffline && state.error != null) ({ onIntent(CategoryContract.UiIntent.Load) }) else null,
                 modifier = Modifier.padding(padding)
             )
             else -> LazyColumn(
@@ -115,7 +115,7 @@ internal fun CategoryContent(
                     }
                 }
                 if (state.isLoading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                if (state.error != null) item {
+                if (!state.isOffline && state.error != null) item {
                     Text(state.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                     TextButton(onClick = { onIntent(CategoryContract.UiIntent.Load) }) { Text("重试") }
                 }

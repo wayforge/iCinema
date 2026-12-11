@@ -1,14 +1,24 @@
 package com.icinema.pages.player.core.hls
 
+import com.icinema.data.network.NetworkStatus
+
 import android.util.Log
 import java.util.ArrayDeque
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.ConcurrentHashMap
+import java.io.IOException
+import java.io.FilterInputStream
+import java.io.InputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -21,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Call
 
 /**
  * L1: take over HLS tree, download in order (including ad TS for CDN chains),
@@ -31,10 +42,12 @@ class HlsIngestEngine @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val cache: HlsPersistentCache,
     private val manifestRewriter: HlsManifestRewriter,
-    private val adRuleStore: HlsAdRuleStore
+    private val adRuleStore: HlsAdRuleStore,
+    private val network: NetworkStatus
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlight = Collections.synchronizedSet(mutableSetOf<String>())
+    private val calls = ConcurrentHashMap<Call, Long>()
     private val manifestPolicyLock = Any()
     private val manifestResourcePrefetch = mutableMapOf<String, Boolean>()
     private val queueLock = Any()
@@ -43,16 +56,17 @@ class HlsIngestEngine @Inject constructor(
     private var resourceWorkerRunning = false
     private val snapshotLock = Any()
     private val playlistSnapshots = LinkedHashMap<String, HlsPlaylistSnapshot>()
-    private val adUrlsByPlaylist = mutableMapOf<String, MutableSet<String>>()
 
     private val episodeLock = Any()
     private var activeEpisodeRootUrl: String? = null
+    @Volatile private var activeCacheGeneration: Long = cache.generation
     private val episodeGeneration = AtomicLong(0L)
+    @Volatile private var offlineGeneration = -1L
+    @Volatile private var expiredGeneration = -1L
 
     private val freezeLock = Any()
     private var frozenRootUrl: String? = null
-    private var frozenAdOriginUrls: Set<String>? = null
-    private var frozenAdKeys: Set<String> = emptySet()
+    private var frozenTimeline: HlsPlaybackTimeline? = null
 
     private val _progress = MutableStateFlow(HlsIngestProgress())
     val progress: StateFlow<HlsIngestProgress> = _progress.asStateFlow()
@@ -62,6 +76,7 @@ class HlsIngestEngine @Inject constructor(
     val adDetectedEvents: SharedFlow<HlsAdDetectedEvent> = _adDetectedEvents.asSharedFlow()
 
     fun prefetchManifest(manifestUrl: String, includeInitialResources: Boolean) {
+        val cacheGeneration = cache.generation
         val shouldStart = synchronized(manifestPolicyLock) {
             manifestResourcePrefetch[manifestUrl] =
                 (manifestResourcePrefetch[manifestUrl] == true) || includeInitialResources
@@ -71,8 +86,8 @@ class HlsIngestEngine @Inject constructor(
         scope.launch {
             try {
                 runCatching {
-                    val body = downloadPlaylistText(manifestUrl) ?: return@runCatching
-                    runCatching { cache.writeText(manifestUrl, HLS_CONTENT_TYPE, body) }
+                    val body = downloadPlaylistText(manifestUrl, cacheGeneration = cacheGeneration) ?: return@runCatching
+                    if (cacheGeneration != cache.generation) return@runCatching
                     recordManifestSnapshot(manifestUrl, body)
                     val includeResources = synchronized(manifestPolicyLock) {
                         manifestResourcePrefetch[manifestUrl] == true
@@ -82,6 +97,7 @@ class HlsIngestEngine @Inject constructor(
                         enqueueResources(
                             urls = resourceUrls.take(INITIAL_RESOURCE_PREFETCH_LIMIT),
                             generation = 0L,
+                            cacheGeneration = cacheGeneration,
                             playlistUrl = manifestUrl,
                             prioritizeContent = true
                         )
@@ -99,32 +115,41 @@ class HlsIngestEngine @Inject constructor(
     }
 
     /**
-     * Start full sequential episode ingest (including ad TS).
+     * Warm a bounded prefix; subsequent delivery requests advance the window.
      * Idempotent for the same root URL while a session is healthy.
      */
-    fun startSession(rootUrl: String, forceRestart: Boolean = false) {
+    fun startSession(rootUrl: String, forceRestart: Boolean = false, expectedGeneration: Long? = null) {
+        startSession(rootUrl, forceRestart, expectedGeneration, refreshedTree = null)
+    }
+
+    private fun startSession(rootUrl: String, forceRestart: Boolean, expectedGeneration: Long?,
+                             refreshedTree: CompletableDeferred<Boolean>?): Long? {
         val generation: Long
         synchronized(episodeLock) {
-            if (!forceRestart && activeEpisodeRootUrl == rootUrl) {
+            if (expectedGeneration != null && expectedGeneration != episodeGeneration.get()) return null
+            if (!forceRestart && activeEpisodeRootUrl == rootUrl && activeCacheGeneration == cache.generation &&
+                episodeGeneration.get() != offlineGeneration
+            ) {
                 val phase = _progress.value.phase
                 if (phase == HlsIngestPhase.Ingesting || phase == HlsIngestPhase.Ready) {
                     Log.i(TAG, "session reuse phase=$phase root=${rootUrl.shortUrl()}")
-                    return
+                    return episodeGeneration.get()
                 }
                 Log.i(TAG, "session restart phase=$phase root=${rootUrl.shortUrl()}")
             }
             activeEpisodeRootUrl = rootUrl
+            activeCacheGeneration = cache.generation
             generation = episodeGeneration.incrementAndGet()
         }
+        cancelCallsExcept(generation)
         clearPendingQueue()
         clearInFlight()
-        clearAdMarks()
         clearFrozenAdIndex()
         publishProgress(phase = HlsIngestPhase.Ingesting, ready = false)
         Log.i(TAG, "session start gen=$generation root=${rootUrl.shortUrl()}")
         scope.launch {
             runCatching {
-                val ok = precachePlaylistTree(rootUrl, generation, depth = 0)
+                val ok = precachePlaylistTree(rootUrl, generation, depth = 0, refresh = refreshedTree != null)
                 if (!ok && isGenerationActive(generation)) {
                     Log.e(TAG, "session tree failed root=${rootUrl.shortUrl()}")
                     publishProgress(
@@ -133,27 +158,29 @@ class HlsIngestEngine @Inject constructor(
                         error = "无法拉取播放清单"
                     )
                 }
+                refreshedTree?.complete(ok)
             }.onFailure { error ->
+                refreshedTree?.complete(false)
                 Log.e(TAG, "session ingest exception root=${rootUrl.shortUrl()}", error)
-                publishProgress(phase = HlsIngestPhase.Failed, ready = false, error = error.message)
+                if (isGenerationActive(generation)) {
+                    publishProgress(phase = HlsIngestPhase.Failed, ready = false, error = error.message)
+                }
             }
         }
+        return generation
     }
 
-    fun continueSession(playlistUrl: String, playlist: String) {
+    fun continueSession(playlistUrl: String, playlist: String, expectedGeneration: Long = currentGeneration()) {
+        if (!network.online.value) return
         val generation = synchronized(episodeLock) {
-            if (activeEpisodeRootUrl == null) {
-                // Bind session to this tree so proxy can keep filling while playing cached prefix.
-                activeEpisodeRootUrl = playlistUrl
-                episodeGeneration.incrementAndGet()
-            }
+            if (activeEpisodeRootUrl == null) return
             episodeGeneration.get()
         }
-        recordManifestSnapshot(playlistUrl, playlist)
+        if (generation != expectedGeneration || generation == offlineGeneration || !belongsToActiveTree(playlistUrl)) return
         if (manifestRewriter.extractMediaSegments(playlistUrl, playlist).isEmpty()) {
             val children = manifestRewriter.extractChildManifestUrls(playlistUrl, playlist)
             if (children.isNotEmpty()) {
-                val child = selectMediaVariant(children)
+                val child = preferredVariant(playlistUrl, playlist) ?: selectMediaVariant(children)
                 Log.i(TAG, "continue master→media child=${child.shortUrl()}")
                 scope.launch {
                     precachePlaylistTree(child, generation, depth = 1)
@@ -161,10 +188,7 @@ class HlsIngestEngine @Inject constructor(
             }
             return
         }
-        val resourceUrls = collectAllResourceUrls(playlistUrl, playlist).let { urls ->
-            if (playlist.contains(ENDLIST_TAG, ignoreCase = true)) urls
-            else urls.take(LIVE_WINDOW_RESOURCE_LIMIT)
-        }
+        val resourceUrls = collectAllResourceUrls(playlistUrl, playlist)
         // Only enqueue missing — already-cached (download 50%) are skipped inside enqueue.
         Log.i(TAG, "continue media playlist=${playlistUrl.shortUrl()} resources=${resourceUrls.size}")
         enqueueResources(
@@ -175,19 +199,47 @@ class HlsIngestEngine @Inject constructor(
         )
     }
 
+    /** A seek replaces pending speculative work with a small window at the requested resource. */
+    fun onResourceRequested(playlistUrl: String, resourceUrl: String) {
+        if (!belongsToActiveTree(playlistUrl)) return
+        if (synchronized(snapshotLock) { playlistSnapshots[playlistUrl]?.segmentUrls?.contains(resourceUrl) } != true) return
+        val generation = episodeGeneration.get()
+        if (generation == offlineGeneration) return
+        val playlist = synchronized(snapshotLock) { playlistSnapshots[playlistUrl]?.body } ?: return
+        val urls = collectAllResourceUrls(playlistUrl, playlist)
+        val index = urls.indexOf(resourceUrl)
+        if (index < 0) return
+        clearPendingQueue()
+        enqueueResources(urls.drop(index + 1), generation, playlistUrl, prioritizeContent = true)
+    }
+
     /** Load master/media m3u8 from disk only (download manager / prior runs). */
-    private fun hydratePlaylistTreeFromCache(playlistUrl: String, depth: Int): Boolean {
-        if (depth > MAX_PLAYLIST_DEPTH) return false
-        val body = cache.cachedText(playlistUrl)?.takeIf { it.isNotBlank() } ?: return false
-        recordManifestSnapshot(playlistUrl, body)
+    private fun hydratePlaylistTreeFromCache(playlistUrl: String, depth: Int, generation: Long, offline: Boolean,
+                                             downloadOnly: Boolean): Boolean {
+        if (!isGenerationActive(generation) || depth > MAX_PLAYLIST_DEPTH) return false
+        val body = cache.withResourceLock(playlistUrl, checkCancelled = {
+            if (!isGenerationActive(generation)) throw CancellationException("Playback request superseded")
+        }) { cache.cachedPlaybackManifest(playlistUrl, offline) }?.takeIf(::isReusableHlsPlaylist) ?: return false
+        if (!isGenerationActive(generation)) return false
         val children = manifestRewriter.extractChildManifestUrls(playlistUrl, body)
         val media = manifestRewriter.extractMediaSegments(playlistUrl, body)
         if (media.isEmpty() && children.isNotEmpty()) {
-            return hydratePlaylistTreeFromCache(selectMediaVariant(children), depth + 1)
+            val variants = manifestRewriter.variants(playlistUrl, body)
+            val child = when {
+                variants.isEmpty() -> selectMediaVariant(children)
+                downloadOnly -> variants[variants.size / 2].url.takeIf(cache::isCached)
+                    ?: cachedVariant(playlistUrl, body)?.url ?: return false
+                offline -> cachedVariant(playlistUrl, body)?.url ?: return false
+                else -> variants[variants.size / 2].url
+            }
+            recordManifestSnapshot(playlistUrl, body, preferredChild = child, expectedGeneration = generation)
+            return hydratePlaylistTreeFromCache(child, depth + 1, generation, offline, downloadOnly)
         }
+        recordManifestSnapshot(playlistUrl, body, expectedGeneration = generation)
         // Reuse stored fingerprints before readiness/freeze. Playback no longer starts
         // an offline downloader to classify media cached under older ad rules.
         media.forEach { segment ->
+            if (!isGenerationActive(generation)) return false
             if (cache.isCached(segment.url)) classifyCachedSegment(playlistUrl, segment.url)
         }
         return media.isNotEmpty()
@@ -199,9 +251,9 @@ class HlsIngestEngine @Inject constructor(
             activeEpisodeRootUrl = null
             episodeGeneration.incrementAndGet()
         }
+        cancelCallsExcept(null)
         clearPendingQueue()
         clearInFlight()
-        clearAdMarks()
         clearFrozenAdIndex()
         publishProgress(phase = HlsIngestPhase.Idle, ready = false)
         Log.i(TAG, "session cancel prev=${prev?.shortUrl()}")
@@ -211,32 +263,64 @@ class HlsIngestEngine @Inject constructor(
      * Prefer disk cache produced by download manager / prior ingest.
      * If first content TS is already on disk, mark Ready immediately (no network wait).
      */
-    fun tryReadyFromDiskCache(rootUrl: String): Boolean {
+    fun tryReadyFromDiskCache(rootUrl: String, allowNetwork: Boolean = true, positionMs: Long = 0L,
+                            originalPositionMs: Long? = null, downloadOnly: Boolean = false): Boolean =
+        tryReadyFromDiskCache(rootUrl, allowNetwork, positionMs, originalPositionMs, downloadOnly) {}
+
+    private fun tryReadyFromDiskCache(
+        rootUrl: String,
+        allowNetwork: Boolean,
+        positionMs: Long = 0L,
+        originalPositionMs: Long? = null,
+        downloadOnly: Boolean = false,
+        onGeneration: (Long) -> Unit
+    ): Boolean {
         val generation: Long
+        val changed: Boolean
         synchronized(episodeLock) {
-            if (activeEpisodeRootUrl != rootUrl) {
+            val wasOffline = episodeGeneration.get() == offlineGeneration
+            changed = downloadOnly || wasOffline == allowNetwork || activeEpisodeRootUrl != rootUrl ||
+                activeCacheGeneration != cache.generation
+            if (changed) {
                 activeEpisodeRootUrl = rootUrl
+                activeCacheGeneration = cache.generation
                 generation = episodeGeneration.incrementAndGet()
-                clearPendingQueue()
-                clearInFlight()
-                clearAdMarks()
-                clearFrozenAdIndex()
+                if (!allowNetwork) offlineGeneration = generation
             } else {
                 generation = episodeGeneration.get()
             }
         }
-        val hydrated = hydratePlaylistTreeFromCache(rootUrl, depth = 0)
+        onGeneration(generation)
+        if (changed) {
+            cancelCallsExcept(generation)
+            clearPendingQueue()
+            clearInFlight()
+            clearFrozenAdIndex()
+            _progress.value = HlsIngestProgress(rootUrl = rootUrl)
+        }
+        val hydrated = hydratePlaylistTreeFromCache(rootUrl, depth = 0, generation = generation,
+            offline = !allowNetwork, downloadOnly = downloadOnly)
+        if (!isGenerationActive(generation)) return false
         if (!hydrated) {
             Log.i(TAG, "disk hydrate miss root=${rootUrl.shortUrl()}")
             return false
         }
-        if (!isReady(rootUrl)) {
-            Log.i(TAG, "disk hydrate ok but first content not cached root=${rootUrl.shortUrl()}")
-            // Mark Ingesting so awaitReady/startSession reuses this generation (don't clear queue).
-            publishProgress(phase = HlsIngestPhase.Ingesting, ready = false)
-            scope.launch {
-                if (isGenerationActive(generation)) {
-                    precachePlaylistTree(rootUrl, generation, depth = 0)
+        val ready = if (!allowNetwork) {
+            val timeline = freezeAdIndex(rootUrl, offline = true)
+            val position = originalPositionMs?.let { timeline?.toPlaybackMs(it) ?: it } ?: positionMs
+            isOfflinePositionCached(rootUrl, timeline, position)
+        } else {
+            isReady(rootUrl)
+        }
+        if (!ready) {
+            Log.i(TAG, "disk hydrate ok but requested content not cached root=${rootUrl.shortUrl()}")
+            if (allowNetwork) {
+                // Reuse this generation: the cached manifest can make progress in the background.
+                publishProgress(phase = HlsIngestPhase.Ingesting, ready = false)
+                scope.launch {
+                    if (isGenerationActive(generation)) {
+                        precachePlaylistTree(rootUrl, generation, depth = 0)
+                    }
                 }
             }
             return false
@@ -247,25 +331,51 @@ class HlsIngestEngine @Inject constructor(
             "disk hydrate READY content=${_progress.value.contentSegmentsCached}/" +
                 "${_progress.value.contentSegmentsTotal} root=${rootUrl.shortUrl()}"
         )
-        // Keep filling remainder so playback can continue beyond cached prefix.
-        scope.launch {
-            if (isGenerationActive(generation)) {
-                precachePlaylistTree(rootUrl, generation, depth = 0)
+        // Warm only the prefix; delivery requests advance the window when playback moves.
+        if (allowNetwork) {
+            scope.launch {
+                if (isGenerationActive(generation)) {
+                    precachePlaylistTree(rootUrl, generation, depth = 0)
+                }
             }
         }
         return true
     }
 
+    private fun isOfflinePositionCached(rootUrl: String, timeline: HlsPlaybackTimeline?, positionMs: Long): Boolean {
+        val segment = timeline?.segmentAt(positionMs) ?: return false
+        if (!isCachedWithDependencies(segment)) return false
+        val path = findSnapshotPath(rootUrl) ?: return false
+        return path.zipWithNext().all { (master, child) ->
+            val variant = manifestRewriter.variants(master.playlistUrl, master.body).firstOrNull { it.url == child.playlistUrl }
+            val audio = manifestRewriter.audioRendition(master.playlistUrl, master.body, variant?.audioGroup)
+                ?: return@all true
+            val body = cache.cachedText(audio)?.takeIf(::isReusableHlsPlaylist) ?: return@all false
+            val media = manifestRewriter.extractMediaSegments(audio, body)
+            val audioTimeline = HlsPlaybackTimeline(audio, media, emptySet(), canIdentifySegments = false)
+            audioTimeline.segmentAt(positionMs)?.let(::isCachedWithDependencies) == true
+        }
+    }
+
+    private fun isCachedWithDependencies(segment: HlsMediaSegment): Boolean =
+        cache.isCached(segment.url) && segment.requiredResources.all(cache::isCached)
+
     /**
      * Block until first non-ad media segment is cached (or timeout).
      * Starts session if needed. Uses download/disk cache first.
      */
-    suspend fun awaitReady(rootUrl: String, timeoutMs: Long = READY_TIMEOUT_MS): Boolean {
+    suspend fun awaitReady(rootUrl: String, timeoutMs: Long = READY_TIMEOUT_MS, refresh: Boolean = false): Boolean {
+        if (refresh) return awaitRefreshedTree(rootUrl, timeoutMs)
+        currentCoroutineContext().ensureActive()
         Log.i(TAG, "awaitReady begin timeoutMs=$timeoutMs root=${rootUrl.shortUrl()}")
-        if (tryReadyFromDiskCache(rootUrl)) {
+        var generation = 0L
+        val fromDisk = tryReadyFromDiskCache(rootUrl, allowNetwork = true) { generation = it }
+        currentCoroutineContext().ensureActive()
+        if (!isGenerationActive(generation) || activeRoot() != rootUrl) return false
+        if (fromDisk) {
             return true
         }
-        startSession(rootUrl, forceRestart = false)
+        startSession(rootUrl, forceRestart = false, expectedGeneration = generation)
         if (isReady(rootUrl)) {
             publishProgress(phase = HlsIngestPhase.Ready, ready = true)
             Log.i(TAG, "awaitReady already ready root=${rootUrl.shortUrl()}")
@@ -275,6 +385,8 @@ class HlsIngestEngine @Inject constructor(
         var lastLogAt = 0L
         val ok = withTimeoutOrNull(timeoutMs) {
             while (true) {
+                if (activeRoot() != rootUrl || activeCacheGeneration != cache.generation) return@withTimeoutOrNull false
+                if (hasExpiredAddress(rootUrl)) return@withTimeoutOrNull false
                 if (isReady(rootUrl)) return@withTimeoutOrNull true
                 val failed = _progress.value.phase == HlsIngestPhase.Failed &&
                     activeRoot() == rootUrl
@@ -294,6 +406,7 @@ class HlsIngestEngine @Inject constructor(
                 delay(READY_POLL_MS)
             }
         } == true
+        if (activeRoot() != rootUrl) return false
         if (ok) {
             publishProgress(phase = HlsIngestPhase.Ready, ready = true)
             Log.i(
@@ -313,106 +426,125 @@ class HlsIngestEngine @Inject constructor(
         return ok
     }
 
-    fun isReady(rootUrl: String): Boolean {
-        val snapshot = findSnapshot(rootUrl) ?: return false
-        if (snapshot.segments.isEmpty()) return false
-        val mediaKey = snapshot.playlistUrl
-        var sawContent = false
-        for (segment in snapshot.segments) {
-            if (isSegmentAd(mediaKey, segment.url)) continue
-            sawContent = true
-            return cache.isCached(segment.url)
+    private suspend fun awaitRefreshedTree(rootUrl: String, timeoutMs: Long): Boolean {
+        currentCoroutineContext().ensureActive()
+        val refreshedTree = CompletableDeferred<Boolean>()
+        val generation = startSession(rootUrl, forceRestart = true, expectedGeneration = null, refreshedTree = refreshedTree)
+            ?: return false
+        var ready = false
+        try {
+            ready = withTimeoutOrNull(timeoutMs) {
+                if (!refreshedTree.await()) return@withTimeoutOrNull false
+                while (isGenerationActive(generation) && !hasExpiredAddress(rootUrl) && !isReady(rootUrl)) delay(READY_POLL_MS)
+                isGenerationActive(generation) && !hasExpiredAddress(rootUrl)
+            } == true
+            return ready
+        } finally {
+            if (ready && isGenerationActive(generation)) publishProgress(phase = HlsIngestPhase.Ready, ready = true)
+            if (!ready) calls.forEach { (call, owner) -> if (owner == generation) call.cancel() }
         }
-        // All segments classified as ads → not playable as clean content.
-        if (!sawContent) {
-            Log.w(TAG, "isReady: no content segments left (all ads?) playlist=${mediaKey.shortUrl()}")
-        }
-        return false
+    }
+
+    fun isReady(rootUrl: String): Boolean = firstPlayableSegment(rootUrl)?.let { cache.isCached(it.url) } == true
+
+    internal fun hasExpiredAddress(rootUrl: String): Boolean =
+        activeRoot() == rootUrl && expiredGeneration == currentGeneration()
+
+    private fun firstPlayableSegment(rootUrl: String): HlsMediaSegment? {
+        val path = findSnapshotPath(rootUrl) ?: return null
+        val media = path.last()
+        val first = media.segments.firstOrNull() ?: return null
+        return if (mayCut(path, offline = false)) {
+            media.segments.firstOrNull { !isSegmentAd(media.playlistUrl, it.url) } ?: first
+        } else first
     }
 
     /**
      * Snapshot ads known at prepare time. Later detections update the index only;
      * VOD rewrite keeps this frozen set so the player timeline does not shrink.
      */
-    fun freezeAdIndex(rootUrl: String) {
+    fun freezeAdIndex(rootUrl: String, offline: Boolean = false): HlsPlaybackTimeline? {
+        val timeline = createTimeline(rootUrl, offline)
         synchronized(freezeLock) {
-            if (frozenAdOriginUrls != null && frozenRootUrl == rootUrl) {
-                Log.i(TAG, "freeze reuse ads=${frozenAdOriginUrls?.size} root=${rootUrl.shortUrl()}")
-                return
-            }
-            val urls = knownAdResourceUrls(rootUrl)
             frozenRootUrl = rootUrl
-            frozenAdOriginUrls = urls
-            frozenAdKeys = urls.map(::normalizeUrl).toSet()
-            Log.i(TAG, "freeze ads=${urls.size} root=${rootUrl.shortUrl()}")
+            frozenTimeline = timeline
         }
+        return timeline
     }
 
     /** Ads stripped into the frozen VOD playlist; live index if not yet frozen. */
     fun adUrlsForRewrite(playlistUrl: String): Set<String> {
-        synchronized(freezeLock) {
-            frozenAdOriginUrls?.let { return it }
+        return synchronized(freezeLock) {
+            frozenTimeline?.takeIf { it.playlistUrl == playlistUrl }?.cutUrls.orEmpty()
         }
-        return knownAdResourceUrls(playlistUrl)
     }
 
-    fun snapOutOfAd(playlistUrl: String, positionMs: Long): Long {
-        val snapshot = findSnapshot(playlistUrl) ?: return positionMs
-        val visible = playerVisibleSegments(snapshot)
-        if (visible.isEmpty()) return positionMs
-        val mediaKey = snapshot.playlistUrl
-        return HlsAdTimelineMath.snapOutOfAdMs(
-            positionMs = positionMs,
-            durationsSeconds = visible.map { it.durationSeconds },
-            isAdFlags = visible.map { isSegmentAd(mediaKey, it.url) }
-        )
+    fun snapOutOfAd(playlistUrl: String, positionMs: Long, timeline: HlsPlaybackTimeline? = frozenTimeline(playlistUrl)): Long =
+        timeline?.snapOutOfAd(positionMs) { it in timeline.markerAds || adRuleStore.isUrlAd(timeline.playlistUrl, it) }
+            ?: positionMs
+
+    private fun createTimeline(rootUrl: String, offline: Boolean): HlsPlaybackTimeline? {
+        val path = findSnapshotPath(rootUrl) ?: return null
+        val media = path.last()
+        val masters = path.dropLast(1)
+        val oneVideoClock = offline || masters.none { it.variantCount > 1 }
+        val canIdentify = oneVideoClock && media.isVod && media.independentSegmentUrls && media.validDurations
+        val selectedChildren = path.zipWithNext().associate { (master, child) -> master.playlistUrl to child.playlistUrl }
+        val manifests = path.filter { it.isVod || it.segments.isEmpty() }.associate { it.playlistUrl to it.body }
+        return HlsPlaybackTimeline(media.playlistUrl, media.segments, cutUrls(path, offline), canIdentify,
+            selectedChildren, manifests, media.markerAds)
     }
 
-    /** Ad origin URLs for L2 clean rewrite (no rule engine on serve path). */
-    fun knownAdResourceUrls(playlistUrl: String): Set<String> {
-        val snapshot = findSnapshot(playlistUrl)
-        val mediaKey = snapshot?.playlistUrl ?: playlistUrl
-        val keys = listOfNotNull(
-            mediaKey,
-            playlistUrl,
-            activeRoot()
-        ).distinct()
-        val normalized = synchronized(snapshotLock) {
-            keys.flatMap { key -> adUrlsByPlaylist[key].orEmpty() }.toSet()
-        }
-        val originUrls = linkedSetOf<String>()
-        snapshot?.segments?.forEach { segment ->
-            if (normalizeUrl(segment.url) in normalized || adRuleStore.isUrlAd(segment.url)) {
-                originUrls.add(segment.url)
-            }
-        }
-        originUrls.addAll(normalized)
-        return originUrls
+    private fun cutUrls(path: List<HlsPlaylistSnapshot>, offline: Boolean): Set<String> {
+        if (!mayCut(path, offline)) return emptySet()
+        val media = path.last()
+        val urls = media.segments.map { it.url }
+        val ads = media.markerAds + adRuleStore.matchingAdUrls(media.playlistUrl, urls)
+        return ads.takeIf { urls.any { it !in ads } }.orEmpty()
     }
 
-    fun recordManifestSnapshot(manifestUrl: String, playlist: String) {
+    private fun mayCut(path: List<HlsPlaylistSnapshot>, offline: Boolean): Boolean {
+        val media = path.last()
+        return media.canCut && media.independentSegmentUrls && media.validDurations && path.dropLast(1).none {
+            it.hasSeparateRenditions || (!offline && it.variantCount > 1)
+        }
+    }
+
+    internal fun frozenTimeline(rootUrl: String): HlsPlaybackTimeline? = synchronized(freezeLock) {
+        frozenTimeline.takeIf { rootUrl == frozenRootUrl }
+    }
+
+    fun recordManifestSnapshot(manifestUrl: String, playlist: String, preferredChild: String? = null,
+                               expectedGeneration: Long = currentGeneration()) {
         val segments = manifestRewriter.extractMediaSegments(manifestUrl, playlist)
         val markerAds = manifestRewriter.extractAdResourceUrls(manifestUrl, playlist)
-        val children = manifestRewriter.extractChildManifestUrls(manifestUrl, playlist)
+        val preferred = preferredChild ?: preferredVariant(manifestUrl, playlist)
+        val children = (listOfNotNull(preferred) + manifestRewriter.extractChildManifestUrls(manifestUrl, playlist)).distinct()
         val snapshot = HlsPlaylistSnapshot(
             playlistUrl = manifestUrl,
+            body = playlist,
             segments = segments,
             childManifestUrls = children,
-            updatedAtMs = System.currentTimeMillis()
+            markerAds = markerAds,
+            isVod = playlist.lineSequence().any { it.trim().equals("#EXT-X-ENDLIST", ignoreCase = true) },
+            canCut = segments.isNotEmpty() && manifestRewriter.canCutAds(playlist),
+            independentSegmentUrls = segments.distinctBy { it.url.substringBefore('?') }.size == segments.size,
+            validDurations = segments.all {
+                val duration = it.durationSeconds
+                duration != null && duration.isFinite() && duration > 0
+            },
+            variantCount = manifestRewriter.variants(manifestUrl, playlist).size,
+            hasSeparateRenditions = segments.isEmpty() && manifestRewriter.hasSeparateRenditions(playlist)
         )
         synchronized(snapshotLock) {
+            if (currentGeneration() != expectedGeneration) return
             playlistSnapshots.remove(manifestUrl)
             playlistSnapshots[manifestUrl] = snapshot
             while (playlistSnapshots.size > SNAPSHOT_LIMIT) {
                 val eldestKey = playlistSnapshots.entries.firstOrNull()?.key ?: break
                 playlistSnapshots.remove(eldestKey)
             }
-            if (markerAds.isNotEmpty()) {
-                val set = adUrlsByPlaylist.getOrPut(manifestUrl) { mutableSetOf() }
-                markerAds.forEach { set.add(normalizeUrl(it)) }
-            }
         }
-        rebuildAdMarksFromRules(manifestUrl)
         Log.i(
             TAG,
             "snapshot playlist=${manifestUrl.shortUrl()} segs=${segments.size} " +
@@ -421,31 +553,18 @@ class HlsIngestEngine @Inject constructor(
         refreshProgress()
     }
 
-    fun resolveSegment(playlistUrl: String, playbackPositionMs: Long): HlsResolvedMediaSegment? {
-        val snapshot = findSnapshot(playlistUrl) ?: return null
-        val visible = playerVisibleSegments(snapshot)
-        if (visible.isEmpty()) return null
-        var elapsed = 0.0
-        val positionSeconds = playbackPositionMs.coerceAtLeast(0L) / 1000.0
-        visible.forEach { segment ->
-            val duration = segment.durationSeconds ?: 0.0
-            val start = elapsed
-            val end = start + duration
-            if (positionSeconds >= start && positionSeconds < end) {
-                return HlsResolvedMediaSegment(snapshot.playlistUrl, segment)
-            }
-            elapsed = end
-        }
-        val last = visible.last()
-        return HlsResolvedMediaSegment(snapshot.playlistUrl, last)
-    }
+    fun resolveSegment(playlistUrl: String, playbackPositionMs: Long,
+                       timeline: HlsPlaybackTimeline? = frozenTimeline(playlistUrl)): HlsResolvedMediaSegment? =
+        timeline?.takeIf { it.canIdentifySegments }?.segmentAt(playbackPositionMs)
+            ?.let { HlsResolvedMediaSegment(timeline.playlistUrl, it) }
 
     /**
      * Continuous cached **content** media from [playbackPositionMs] forward (UI buffer bar).
      */
     fun contentBufferedUntilMs(playlistUrl: String, playbackPositionMs: Long): Long {
         val snapshot = findSnapshot(playlistUrl) ?: return playbackPositionMs
-        val content = snapshot.segments.filterNot { isSegmentAd(snapshot.playlistUrl, it.url) }
+        val cuts = adUrlsForRewrite(snapshot.playlistUrl)
+        val content = snapshot.segments.filterNot { it.url in cuts }
         if (content.isEmpty()) return playbackPositionMs
         val positionSeconds = playbackPositionMs.coerceAtLeast(0L) / 1000.0
         var timeline = 0.0
@@ -465,30 +584,10 @@ class HlsIngestEngine @Inject constructor(
         return (cursor * 1000.0).roundToLong().coerceAtLeast(playbackPositionMs)
     }
 
-    fun markSegmentAsAd(playlistUrl: String, segmentUrl: String) {
-        synchronized(snapshotLock) {
-            adUrlsByPlaylist.getOrPut(playlistUrl) { mutableSetOf() }.add(normalizeUrl(segmentUrl))
-            activeRoot()?.let { root ->
-                if (root != playlistUrl) {
-                    adUrlsByPlaylist.getOrPut(root) { mutableSetOf() }.add(normalizeUrl(segmentUrl))
-                }
-            }
-        }
-        refreshProgress()
-    }
-
-    private fun playerVisibleSegments(snapshot: HlsPlaylistSnapshot): List<HlsMediaSegment> {
-        val frozen = synchronized(freezeLock) { frozenAdOriginUrls }
-        if (frozen == null) return snapshot.segments
-        val keys = synchronized(freezeLock) { frozenAdKeys }
-        return snapshot.segments.filter { normalizeUrl(it.url) !in keys }
-    }
-
     private fun clearFrozenAdIndex() {
         synchronized(freezeLock) {
             frozenRootUrl = null
-            frozenAdOriginUrls = null
-            frozenAdKeys = emptySet()
+            frozenTimeline = null
         }
     }
 
@@ -496,92 +595,56 @@ class HlsIngestEngine @Inject constructor(
         val mediaPlaylist = playlistUrl
             ?: synchronized(episodeLock) { activeEpisodeRootUrl }
             ?: return
+        if (!belongsToActiveTree(mediaPlaylist)) return
         classifyDownloadedSegment(mediaPlaylist, segmentUrl)
     }
 
     fun activeRoot(): String? = synchronized(episodeLock) { activeEpisodeRootUrl }
 
-    private fun rebuildAdMarksFromRules(playlistUrl: String) {
-        val snapshot = findSnapshot(playlistUrl) ?: return
-        val mediaKey = snapshot.playlistUrl
-        val urls = snapshot.segments.map { it.url }
-        if (urls.isEmpty()) return
+    internal fun currentGeneration(): Long = episodeGeneration.get()
 
-        val started = System.currentTimeMillis()
-        val matchedUrls = adRuleStore.matchingAdUrls(mediaKey, urls, recordHits = false)
-        synchronized(snapshotLock) {
-            val set = adUrlsByPlaylist.getOrPut(mediaKey) { mutableSetOf() }
-            matchedUrls.forEach { set.add(normalizeUrl(it)) }
-            if (playlistUrl != mediaKey) {
-                val rootSet = adUrlsByPlaylist.getOrPut(playlistUrl) { mutableSetOf() }
-                matchedUrls.forEach { rootSet.add(normalizeUrl(it)) }
-            }
-            activeRoot()?.let { root ->
-                if (root != mediaKey && root != playlistUrl) {
-                    val rootSet = adUrlsByPlaylist.getOrPut(root) { mutableSetOf() }
-                    matchedUrls.forEach { rootSet.add(normalizeUrl(it)) }
-                }
-            }
-        }
-        Log.i(
-            TAG,
-            "rebuildAdMarks segs=${urls.size} ads=${matchedUrls.size} " +
-                "ms=${System.currentTimeMillis() - started} playlist=${mediaKey.shortUrl()}"
-        )
-        refreshProgress()
-    }
+    private fun findSnapshot(playlistUrl: String): HlsPlaylistSnapshot? = findSnapshotPath(playlistUrl)?.last()
 
-    private fun findSnapshot(playlistUrl: String): HlsPlaylistSnapshot? {
+    private fun findSnapshotPath(playlistUrl: String): List<HlsPlaylistSnapshot>? {
         val snapshots = synchronized(snapshotLock) { playlistSnapshots.toMap() }
-        snapshots[playlistUrl]?.let { direct ->
-            if (direct.segments.isNotEmpty()) return direct
-            direct.childManifestUrls.forEach { child ->
-                snapshots[child]?.takeIf { it.segments.isNotEmpty() }?.let { return it }
-            }
+        // Follow only this manifest tree. A missing URL must never borrow another video's timeline.
+        fun media(key: String, depth: Int): List<HlsPlaylistSnapshot>? {
+            if (depth > MAX_PLAYLIST_DEPTH) return null
+            val entry = snapshots[key] ?: return null
+            if (entry.segments.isNotEmpty()) return listOf(entry)
+            return entry.childManifestUrls.firstNotNullOfOrNull { media(it, depth + 1) }?.let { listOf(entry) + it }
         }
-        snapshots.values.forEach { parent ->
-            if (playlistUrl == parent.playlistUrl) return@forEach
-            if (parent.childManifestUrls.any { it == playlistUrl || normalizeUrl(it) == normalizeUrl(playlistUrl) }) {
-                snapshots[playlistUrl]?.takeIf { it.segments.isNotEmpty() }?.let { return it }
-            }
-        }
-        return snapshots.values
-            .filter { it.segments.isNotEmpty() }
-            .maxByOrNull { it.updatedAtMs }
+        return media(playlistUrl, 0)
     }
 
     /** @return false if this branch failed to obtain a usable media playlist */
-    private fun precachePlaylistTree(playlistUrl: String, generation: Long, depth: Int): Boolean {
+    private fun precachePlaylistTree(playlistUrl: String, generation: Long, depth: Int, refresh: Boolean = false): Boolean {
         if (!isGenerationActive(generation) || depth > MAX_PLAYLIST_DEPTH) return false
         Log.i(TAG, "fetch playlist depth=$depth url=${playlistUrl.shortUrl()}")
-        val body = downloadPlaylistText(playlistUrl)
+        val body = downloadPlaylistText(playlistUrl, generation, refresh = refresh)
         if (body == null) {
             Log.e(TAG, "playlist download failed depth=$depth url=${playlistUrl.shortUrl()}")
             return false
         }
         if (!isGenerationActive(generation)) return false
-        runCatching { cache.writeText(playlistUrl, HLS_CONTENT_TYPE, body) }
-        recordManifestSnapshot(playlistUrl, body)
+        recordManifestSnapshot(playlistUrl, body, expectedGeneration = generation)
 
         val childManifests = manifestRewriter.extractChildManifestUrls(playlistUrl, body)
         val mediaSegments = manifestRewriter.extractMediaSegments(playlistUrl, body)
         if (mediaSegments.isEmpty() && childManifests.isNotEmpty()) {
-            val child = selectMediaVariant(childManifests)
+            val child = preferredVariant(playlistUrl, body) ?: selectMediaVariant(childManifests)
             Log.i(
                 TAG,
                 "master playlist variants=${childManifests.size} pick=${child.shortUrl()}"
             )
-            return precachePlaylistTree(child, generation, depth + 1)
+            return precachePlaylistTree(child, generation, depth + 1, refresh)
         }
         if (mediaSegments.isEmpty()) {
             Log.e(TAG, "playlist has no media segments url=${playlistUrl.shortUrl()}")
             return false
         }
 
-        val resourceUrls = collectAllResourceUrls(playlistUrl, body).let { urls ->
-            if (body.contains(ENDLIST_TAG, ignoreCase = true)) urls
-            else urls.take(LIVE_WINDOW_RESOURCE_LIMIT)
-        }
+        val resourceUrls = collectAllResourceUrls(playlistUrl, body)
         Log.i(
             TAG,
             "enqueue media playlist=${playlistUrl.shortUrl()} " +
@@ -611,22 +674,51 @@ class HlsIngestEngine @Inject constructor(
         return childManifestUrls[childManifestUrls.size / 2]
     }
 
-    private fun downloadPlaylistText(url: String): String? {
-        cache.cachedText(url)?.takeIf { it.isNotBlank() }?.let {
-            Log.i(TAG, "playlist cache hit url=${url.shortUrl()} bytes=${it.length}")
-            return it
+    private fun preferredVariant(playlistUrl: String, playlist: String): String? {
+        val variants = manifestRewriter.variants(playlistUrl, playlist)
+        return variants.getOrNull(variants.size / 2)?.url
+    }
+
+    internal fun cachedVariant(playlistUrl: String, playlist: String): HlsManifestRewriter.Variant? {
+        val variants = manifestRewriter.variants(playlistUrl, playlist)
+        val preferred = variants.getOrNull(variants.size / 2)
+        return (listOfNotNull(preferred) + variants.filterNot { it == preferred }).firstOrNull { variant ->
+            cache.isCached(variant.url) &&
+                manifestRewriter.audioRendition(playlistUrl, playlist, variant.audioGroup)?.let(cache::isCached) != false
         }
-        return runCatching {
-            val request = Request.Builder().url(url).get().build()
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
+    }
+
+    private fun downloadPlaylistText(
+        url: String,
+        generation: Long = 0L,
+        cacheGeneration: Long = if (generation == 0L) cache.generation else activeCacheGeneration,
+        refresh: Boolean = false
+    ): String? = cache.withResourceLock(url, checkCancelled = {
+        if (!isResourceActive(generation, cacheGeneration)) throw IOException("Playback request superseded")
+    }) {
+        if (!isResourceActive(generation, cacheGeneration)) return@withResourceLock null
+        cache.cachedPlaybackManifest(url, offline = false)?.takeIf { !refresh && isReusableHlsPlaylist(it) }?.let {
+            Log.i(TAG, "playlist cache hit url=${url.shortUrl()} bytes=${it.length}")
+            return@withResourceLock it
+        }
+        runCatching {
+            val request = Request.Builder().url(url).apply {
+                if (refresh) header("Cache-Control", "no-cache")
+            }.build()
+            executeForGeneration(request, generation, cacheGeneration) { response ->
+                if (response.code != 200) {
+                    if (generation != 0L && response.code in HlsProxyFailure.expiredStatusCodes) {
+                        expiredGeneration = generation
+                    }
                     Log.e(TAG, "playlist http ${response.code} url=${url.shortUrl()}")
-                    return@use null
+                    return@executeForGeneration null
                 }
-                val text = response.body?.string()?.takeIf { it.isNotBlank() }
+                val text = response.body?.string()?.takeIf(::isHlsPlaylist)
                 if (text == null) {
                     Log.e(TAG, "playlist empty body url=${url.shortUrl()}")
                 } else {
+                    if (!isResourceActive(generation, cacheGeneration)) throw IOException("Playback request superseded")
+                    runCatching { cache.writePlaybackManifest(url, HLS_CONTENT_TYPE, text, refresh, cacheGeneration) }
                     Log.i(TAG, "playlist downloaded url=${url.shortUrl()} bytes=${text.length}")
                 }
                 text
@@ -640,54 +732,26 @@ class HlsIngestEngine @Inject constructor(
         urls: List<String>,
         generation: Long,
         playlistUrl: String? = null,
-        prioritizeContent: Boolean = false
+        prioritizeContent: Boolean = false,
+        cacheGeneration: Long = activeCacheGeneration
     ) {
-        if (urls.isEmpty() || !isGenerationActive(generation)) return
-        var contentCount = 0
-        var adCount = 0
-        val ordered = if (prioritizeContent && playlistUrl != null) {
-            // One batch mark — never call per-URL rule matching here (1623 segs × prefs = multi-second stall).
-            val batchAds = adRuleStore.matchingAdUrls(playlistUrl, urls.filter(::isMediaSegmentUrl), false)
-                .mapTo(hashSetOf()) { normalizeUrl(it) }
-            synchronized(snapshotLock) {
-                val set = adUrlsByPlaylist.getOrPut(playlistUrl) { mutableSetOf() }
-                set.addAll(batchAds)
-            }
-            val content = mutableListOf<String>()
-            val ads = mutableListOf<String>()
-            urls.forEach { url ->
-                if (isMediaSegmentUrl(url) && (
-                    normalizeUrl(url) in batchAds || adRuleStore.isUrlAd(url)
-                )) {
-                    markSegmentAsAd(playlistUrl, url)
-                    ads.add(url)
-                    adCount += 1
-                } else {
-                    content.add(url)
-                    if (isMediaSegmentUrl(url)) contentCount += 1
-                }
-            }
-            content + ads
-        } else {
-            urls
-        }
+        if (urls.isEmpty() || generation == offlineGeneration || !isResourceActive(generation, cacheGeneration)) return
+        val cuts = if (prioritizeContent) {
+            activeRoot()?.let(::findSnapshotPath)?.takeIf { it.last().playlistUrl == playlistUrl }
+                ?.let { cutUrls(it, offline = false) }.orEmpty()
+        } else emptySet()
         var added = 0
         var alreadyCached = 0
-        val cachedForLightMark = mutableListOf<String>()
         synchronized(queueLock) {
-            ordered.forEach { url ->
+            urls.asSequence().filterNot(cuts::contains).take(INITIAL_RESOURCE_PREFETCH_LIMIT).forEach { url ->
                 if (cache.isCached(url)) {
                     alreadyCached += 1
-                    // Do NOT SHA-256 classify here — blocks proxy IO when 50%+ already on disk.
-                    if (playlistUrl != null && isMediaSegmentUrl(url)) {
-                        cachedForLightMark.add(url)
-                    }
                     return@forEach
                 }
                 if (queuedResources.contains(url) || inFlight.contains(url)) return@forEach
-                if (pendingResources.size >= FULL_EPISODE_QUEUE_LIMIT) return@forEach
+                if (pendingResources.size >= INITIAL_RESOURCE_PREFETCH_LIMIT) return@forEach
                 pendingResources.addLast(
-                    QueuedResource(url = url, generation = generation, playlistUrl = playlistUrl)
+                    QueuedResource(url = url, generation = generation, playlistUrl = playlistUrl, cacheGeneration = cacheGeneration)
                 )
                 queuedResources.add(url)
                 added += 1
@@ -697,15 +761,10 @@ class HlsIngestEngine @Inject constructor(
                 scope.launch { drainResourceQueue() }
             }
         }
-        // URL-only ad marks for already-cached media (cheap); fingerprint later on demand.
-        if (playlistUrl != null && cachedForLightMark.isNotEmpty()) {
-            val urlAds = adRuleStore.matchingAdUrls(playlistUrl, cachedForLightMark, false)
-            urlAds.forEach { markSegmentAsAd(playlistUrl, it) }
-        }
         Log.i(
             TAG,
             "queue +$added cached=$alreadyCached pending=${synchronized(queueLock) { pendingResources.size }} " +
-                "content≈$contentCount ad≈$adCount gen=$generation"
+                "gen=$generation"
         )
         refreshProgress()
     }
@@ -721,15 +780,13 @@ class HlsIngestEngine @Inject constructor(
         inFlight.clear()
     }
 
-    private fun clearAdMarks() {
-        synchronized(snapshotLock) {
-            adUrlsByPlaylist.clear()
-        }
+    private fun isGenerationActive(generation: Long): Boolean {
+        return generation == 0L ||
+            (generation == episodeGeneration.get() && activeCacheGeneration == cache.generation)
     }
 
-    private fun isGenerationActive(generation: Long): Boolean {
-        return generation == 0L || generation == episodeGeneration.get()
-    }
+    private fun isResourceActive(generation: Long, cacheGeneration: Long): Boolean =
+        isGenerationActive(generation) && cacheGeneration == cache.generation
 
     private suspend fun drainResourceQueue() {
         while (true) {
@@ -737,7 +794,7 @@ class HlsIngestEngine @Inject constructor(
                 while (pendingResources.isNotEmpty()) {
                     val next = pendingResources.removeFirst()
                     queuedResources.remove(next.url)
-                    if (isGenerationActive(next.generation)) {
+                    if (isResourceActive(next.generation, next.cacheGeneration)) {
                         return@synchronized next
                     }
                 }
@@ -756,20 +813,34 @@ class HlsIngestEngine @Inject constructor(
             var httpCode: Int? = null
             var bytes = 0L
             runCatching {
-                val request = Request.Builder().url(item.url).get().build()
-                okHttpClient.newCall(request).execute().use { response ->
-                    httpCode = response.code
-                    if (!response.isSuccessful) return@use
-                    val body = response.body ?: return@use
-                    val cached = cache.writeFromStream(
-                        url = item.url,
-                        contentType = body.contentType()?.toString(),
-                        input = body.byteStream()
-                    )
-                    bytes = cached.length
-                    ok = true
+                cache.withResourceLock(item.url, checkCancelled = {
+                    if (!isResourceActive(item.generation, item.cacheGeneration)) throw IOException("Playback request superseded")
+                }) {
+                    if (!isResourceActive(item.generation, item.cacheGeneration)) return@withResourceLock
+                    if (cache.isCached(item.url)) { ok = true; return@withResourceLock }
+                    val request = Request.Builder().url(item.url).get().build()
+                    executeForGeneration(request, item.generation, item.cacheGeneration) { response ->
+                        httpCode = response.code
+                        if (response.code != 200) {
+                            if (response.code in HlsProxyFailure.expiredStatusCodes &&
+                                activeRoot()?.let(::firstPlayableSegment)?.url == item.url) {
+                                expiredGeneration = item.generation
+                            }
+                            return@executeForGeneration
+                        }
+                        val body = response.body ?: return@executeForGeneration
+                        val cached = cache.writeFromStream(
+                            url = item.url,
+                            contentType = body.contentType()?.toString(),
+                            input = generationInput(body.byteStream(), item.generation, item.cacheGeneration),
+                            expectedLength = body.contentLength().takeIf { it >= 0 },
+                            expectedGeneration = item.cacheGeneration
+                        )
+                        bytes = cached.length
+                        ok = true
+                    }
                 }
-                if (ok) {
+                if (ok && isResourceActive(item.generation, item.cacheGeneration)) {
                     item.playlistUrl?.let { classifyDownloadedSegment(it, item.url) }
                 }
             }.onFailure { error ->
@@ -795,7 +866,7 @@ class HlsIngestEngine @Inject constructor(
     }
 
     private fun classifyDownloadedSegment(playlistUrl: String, segmentUrl: String) {
-        if (!isMediaSegmentUrl(segmentUrl)) return
+        if (synchronized(snapshotLock) { playlistSnapshots[playlistUrl]?.segmentUrls?.contains(segmentUrl) } != true) return
         // Primary path: hash bytes then match global fingerprints (+ URL secondary inside store).
         val fingerprint = cache.contentFingerprint(segmentUrl)
         val matched = adRuleStore.matchingAdRules(
@@ -804,18 +875,16 @@ class HlsIngestEngine @Inject constructor(
             contentFingerprint = fingerprint,
             recordHits = false
         )
-        if (matched.isEmpty()) {
-            refreshProgress()
-            return
-        }
+        if (matched.isEmpty()) return
         Log.i(
             TAG,
             "classify AD rule=${matched.first().id.take(8)} " +
                 "fp=${fingerprint?.sha256?.take(8)} ${segmentUrl.shortUrl()}"
         )
-        adRuleStore.rememberStrippedAdUrls(listOf(segmentUrl))
-        markSegmentAsAd(playlistUrl, segmentUrl)
-        cache.removeData(segmentUrl)
+        // A run of fingerprint-matched ads must not strand preparation at the end of its prefix.
+        if (!isReady(activeRoot() ?: playlistUrl)) {
+            synchronized(snapshotLock) { playlistSnapshots[playlistUrl]?.body }?.let { continueSession(playlistUrl, it) }
+        }
         _adDetectedEvents.tryEmit(
             HlsAdDetectedEvent(
                 rootUrl = activeRoot() ?: playlistUrl,
@@ -828,39 +897,22 @@ class HlsIngestEngine @Inject constructor(
     }
 
     private fun isSegmentAd(playlistUrl: String, segmentUrl: String): Boolean {
-        val key = normalizeUrl(segmentUrl)
-        synchronized(snapshotLock) {
-            val keys = listOfNotNull(playlistUrl, activeRoot()).distinct()
-            if (keys.any { adUrlsByPlaylist[it]?.contains(key) == true }) return true
-        }
-        // Memory-index URL check only — never decode prefs on the hot path.
-        return adRuleStore.isUrlAd(segmentUrl)
-    }
-
-    private fun isMediaSegmentUrl(url: String): Boolean {
-        val lower = url.substringBefore('?').lowercase()
-        return lower.endsWith(".ts") ||
-            lower.endsWith(".m4s") ||
-            lower.endsWith(".mp4") ||
-            lower.endsWith(".aac")
+        return synchronized(snapshotLock) { playlistSnapshots[playlistUrl]?.markerAds?.contains(segmentUrl) == true } ||
+            adRuleStore.isUrlAd(playlistUrl, segmentUrl)
     }
 
     private fun refreshProgress() {
         val root = activeRoot()
+        val generation = currentGeneration()
         val snapshot = root?.let { findSnapshot(it) }
         val segments = snapshot?.segments.orEmpty()
         val mediaKey = snapshot?.playlistUrl ?: root.orEmpty()
-        val adKeys = synchronized(snapshotLock) {
-            listOfNotNull(mediaKey, root)
-                .flatMap { adUrlsByPlaylist[it].orEmpty() }
-                .toSet()
-        }
+        val ads = snapshot?.markerAds.orEmpty() + adRuleStore.matchingAdUrls(mediaKey, segments.map { it.url })
         var contentTotal = 0
         var contentCached = 0
         var adTotal = 0
         segments.forEach { segment ->
-            val key = normalizeUrl(segment.url)
-            if (key in adKeys || adRuleStore.isUrlAd(segment.url)) {
+            if (segment.url in ads) {
                 adTotal += 1
             } else {
                 contentTotal += 1
@@ -868,21 +920,23 @@ class HlsIngestEngine @Inject constructor(
             }
         }
         val ready = root != null && isReady(root)
-        val phase = when {
-            root == null -> HlsIngestPhase.Idle
-            ready -> HlsIngestPhase.Ready
-            _progress.value.phase == HlsIngestPhase.Failed -> HlsIngestPhase.Failed
-            else -> HlsIngestPhase.Ingesting
+        synchronized(episodeLock) {
+            if (generation != currentGeneration() || root != activeEpisodeRootUrl) return
+            val phase = when {
+                root == null -> HlsIngestPhase.Idle
+                ready -> HlsIngestPhase.Ready
+                else -> _progress.value.phase
+            }
+            _progress.value = HlsIngestProgress(
+                rootUrl = root,
+                phase = phase,
+                ready = ready,
+                contentSegmentsTotal = contentTotal,
+                contentSegmentsCached = contentCached,
+                adSegmentsDropped = adTotal,
+                errorMessage = _progress.value.errorMessage.takeIf { phase == HlsIngestPhase.Failed }
+            )
         }
-        _progress.value = HlsIngestProgress(
-            rootUrl = root,
-            phase = phase,
-            ready = ready,
-            contentSegmentsTotal = contentTotal,
-            contentSegmentsCached = contentCached,
-            adSegmentsDropped = adTotal,
-            errorMessage = _progress.value.errorMessage.takeIf { phase == HlsIngestPhase.Failed }
-        )
     }
 
     private fun publishProgress(
@@ -902,7 +956,47 @@ class HlsIngestEngine @Inject constructor(
         }
     }
 
-    private fun normalizeUrl(url: String): String = url.trim().substringBefore('?')
+    private fun belongsToActiveTree(playlistUrl: String): Boolean {
+        val root = activeRoot() ?: return false
+        return belongsToTree(root, playlistUrl)
+    }
+
+    private fun belongsToTree(root: String, playlistUrl: String): Boolean {
+        if (root == playlistUrl) return true
+        val snapshots = synchronized(snapshotLock) { playlistSnapshots.toMap() }
+        fun contains(url: String, depth: Int): Boolean = depth <= MAX_PLAYLIST_DEPTH &&
+            (url == playlistUrl || snapshots[url]?.childManifestUrls.orEmpty().any { contains(it, depth + 1) })
+        return contains(root, 0)
+    }
+
+    private fun cancelCallsExcept(generation: Long?) {
+        calls.forEach { (call, owner) ->
+            if (generation == null || (owner != 0L && owner != generation)) call.cancel()
+        }
+    }
+
+    private fun <T> executeForGeneration(request: Request, generation: Long, cacheGeneration: Long, block: (okhttp3.Response) -> T): T {
+        if (!network.online.value) throw IOException("Offline resource not cached")
+        val call = okHttpClient.newCall(request)
+        synchronized(episodeLock) {
+            if (generation == offlineGeneration) throw IOException("Offline resource not cached")
+            if (!isResourceActive(generation, cacheGeneration)) throw IOException("Playback request superseded")
+            calls[call] = generation
+        }
+        try {
+            return call.execute().use { response ->
+                if (!isResourceActive(generation, cacheGeneration)) throw IOException("Playback request superseded")
+                block(response)
+            }
+        } finally { calls.remove(call) }
+    }
+
+    private fun generationInput(input: InputStream, generation: Long, cacheGeneration: Long): InputStream = object : FilterInputStream(input) {
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (!isResourceActive(generation, cacheGeneration)) throw IOException("Playback request superseded")
+            return super.read(buffer, offset, length)
+        }
+    }
 
     private fun String.shortUrl(): String {
         val noQuery = substringBefore('?')
@@ -912,23 +1006,30 @@ class HlsIngestEngine @Inject constructor(
     private data class QueuedResource(
         val url: String,
         val generation: Long,
-        val playlistUrl: String?
+        val playlistUrl: String?,
+        val cacheGeneration: Long
     )
 
     private data class HlsPlaylistSnapshot(
         val playlistUrl: String,
+        val body: String,
         val segments: List<HlsMediaSegment>,
         val childManifestUrls: List<String>,
-        val updatedAtMs: Long
-    )
+        val markerAds: Set<String>,
+        val isVod: Boolean,
+        val canCut: Boolean,
+        val independentSegmentUrls: Boolean,
+        val validDurations: Boolean,
+        val variantCount: Int,
+        val hasSeparateRenditions: Boolean
+    ) {
+        val segmentUrls = segments.mapTo(hashSetOf()) { it.url }
+    }
 
     private companion object {
         private const val TAG = "iCinemaHlsIngest"
         private const val HLS_CONTENT_TYPE = "application/vnd.apple.mpegurl"
-        private const val ENDLIST_TAG = "#EXT-X-ENDLIST"
         private const val INITIAL_RESOURCE_PREFETCH_LIMIT = 6
-        private const val FULL_EPISODE_QUEUE_LIMIT = 2048
-        private const val LIVE_WINDOW_RESOURCE_LIMIT = 40
         private const val MAX_PLAYLIST_DEPTH = 2
         private const val SNAPSHOT_LIMIT = 32
         private const val PRECACHE_ITEM_YIELD_MS = 20L

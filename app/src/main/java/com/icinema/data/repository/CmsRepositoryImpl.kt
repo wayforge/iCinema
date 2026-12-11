@@ -20,6 +20,9 @@ import com.icinema.data.local.entity.FavoriteEntity
 import com.icinema.data.local.entity.SearchHistoryEntity
 import com.icinema.data.local.dao.DownloadTaskDao
 import com.icinema.data.local.entity.DownloadTaskEntity
+import com.icinema.data.local.VideoSnapshots
+import com.icinema.data.network.NetworkStatus
+import kotlinx.coroutines.CancellationException
 
 class CmsRepositoryImpl(
     private val apiService: CmsApiService,
@@ -28,7 +31,9 @@ class CmsRepositoryImpl(
     private val favoriteDao: FavoriteDao,
     private val searchHistoryDao: SearchHistoryDao,
     private val downloadTaskDao: DownloadTaskDao,
-    private val sessionPrefs: android.content.SharedPreferences
+    private val sessionPrefs: android.content.SharedPreferences,
+    private val videoSnapshots: VideoSnapshots,
+    private val network: NetworkStatus
 ) : ICmsRepository {
 
     override suspend fun getCategoryList(): Result<List<DomainCategory>> {
@@ -38,8 +43,7 @@ class CmsRepositoryImpl(
             if (cacheCategorys.isNotEmpty()) {
                 return Result.success(cacheCategorys.map { it -> it.toData().toDomain() })
             }
-
-
+            if (!network.online.value) return Result.failure(IllegalStateException("联网后会自动加载分类"))
             val response = apiService.categoryList()
             if (response.code == 1) {
                 val categories: List<Category> = response.classList?.map { it.toData() }
@@ -61,6 +65,8 @@ class CmsRepositoryImpl(
             } else {
                 Result.failure(Exception(response.msg ?: "Unknown error"))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -78,11 +84,15 @@ class CmsRepositoryImpl(
                 keyword = keyword
             )
             if (response.code == 1) {
-                val videos = response.list?.map { it.toData().toDomain() } ?: emptyList()
+                val list = response.list
+                val videos = requireNotNull(list) { "Missing video list" }.map { it.toData().toDomain() }
+                require(videos.all { it.id > 0 && it.name.isNotBlank() }) { "Invalid video list" }
                 Result.success(videos)
             } else {
                 Result.failure(Exception(response.msg ?: "Unknown error"))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -91,16 +101,22 @@ class CmsRepositoryImpl(
     override suspend fun getVideoDetail(videoId: Long): Result<DomainVideo> {
         return try {
             val response = apiService.vodDetail(videoId = videoId)
-            if (response.code == 1 && response.list != null && response.list.isNotEmpty()) {
-                val video = response.list.first().toData().toDomain()
+            val item = response.list?.firstOrNull { it.id == videoId }
+            if (response.code == 1 && item != null && !item.name.isNullOrBlank()) {
+                val video = item.toData().toDomain()
+                videoSnapshots.saveDetail(video)
                 Result.success(video)
             } else {
                 Result.failure(Exception(response.msg ?: "Unknown error"))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
+
+    override suspend fun getCachedVideoDetail(videoId: Long): DomainVideo? = videoSnapshots.readDetail(videoId)
 
     override suspend fun searchVideo(keyword: String, page: Int): Result<List<DomainVideo>> {
         return try {
@@ -109,11 +125,14 @@ class CmsRepositoryImpl(
                 page = page
             )
             if (response.code == 1) {
-                val videos = response.list?.map { it.toData().toDomain() } ?: emptyList()
+                val videos = requireNotNull(response.list) { "Missing search results" }.map { it.toData().toDomain() }
+                require(videos.all { it.id > 0 && it.name.isNotBlank() }) { "Invalid search results" }
                 Result.success(videos)
             } else {
                 Result.failure(Exception(response.msg ?: "搜索失败"))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -359,6 +378,11 @@ class CmsRepositoryImpl(
             Result.failure(e)
         }
     }
+
+    override suspend fun getDownloadTask(id: Long): DownloadTask? = downloadTaskDao.getById(id)?.toDomain()
+
+    override suspend fun getDownloadedEpisode(videoId: Long, sourceKey: String, episodeIndex: Int): DownloadTask? =
+        downloadTaskDao.getCompletedEpisode(videoId, sourceKey, episodeIndex)?.toDomain()
 
     override suspend fun updateDownloadTask(id: Long, progress: Int, status: String): Result<Unit> {
         return try {

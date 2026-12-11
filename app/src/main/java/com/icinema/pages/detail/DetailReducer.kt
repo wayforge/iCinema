@@ -9,6 +9,7 @@ class DetailReducer @Inject constructor() {
     ): DetailContract.UiState {
         return when (mutation) {
             is DetailContract.Mutation.LoadStarted -> {
+                if (current.video?.id == mutation.videoId) return current.copy(error = null)
                 current.copy(
                     currentVideoId = mutation.videoId,
                     isLoading = true,
@@ -18,7 +19,8 @@ class DetailReducer @Inject constructor() {
                     selectedEpisode = 0,
                     selectedRange = 0,
                     hasPlaybackHistory = false,
-                    restoredByFallback = false
+                    restoredByFallback = false,
+                    showingSavedDetails = false
                 )
             }
 
@@ -33,11 +35,15 @@ class DetailReducer @Inject constructor() {
                     selectedRange = mutation.preferredRange,
                     isFavorite = mutation.isFavorite,
                     hasPlaybackHistory = mutation.hasPlaybackHistory,
-                    restoredByFallback = mutation.restoredByFallback
+                    restoredByFallback = mutation.restoredByFallback,
+                    showingSavedDetails = mutation.fromCache
                 )
             }
 
             is DetailContract.Mutation.LoadFailed -> {
+                if (current.video?.id == mutation.videoId) {
+                    return current.copy(isLoading = false, showingSavedDetails = true)
+                }
                 current.copy(
                     currentVideoId = mutation.videoId,
                     isLoading = false,
@@ -48,6 +54,8 @@ class DetailReducer @Inject constructor() {
                     selectedRange = 0
                 )
             }
+
+            is DetailContract.Mutation.NetworkChanged -> current.copy(isOffline = mutation.isOffline)
 
             is DetailContract.Mutation.PlaySourceChanged -> {
                 current.copy(

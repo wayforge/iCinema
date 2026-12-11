@@ -3,33 +3,46 @@ package com.icinema.pages.download
 import android.util.Log
 import com.icinema.data.local.dao.DownloadTaskDao
 import com.icinema.data.local.entity.DownloadTaskEntity
+import com.icinema.data.network.NetworkStatus
 import com.icinema.domain.model.DownloadTask
 import com.icinema.pages.player.core.PlaybackCacheManager
 import com.icinema.pages.player.core.hls.HlsAdRuleStore
 import com.icinema.pages.player.core.hls.HlsManifestRewriter
 import com.icinema.pages.player.core.hls.HlsPersistentCache
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
+import com.icinema.pages.player.core.hls.HlsProxyFailure
+import com.icinema.pages.player.core.hls.isReusableHlsPlaylist
+import java.io.FilterInputStream
+import java.io.IOException
+import java.io.InputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 
 /**
  * Background episode downloader: full HLS tree into [HlsPersistentCache].
- * Classifies ads after each TS and drops ad bytes; stats feed download management UI.
+ * Classifies ads after each TS; stats feed download management UI.
  */
 @Singleton
 class EpisodeDownloadManager @Inject constructor(
@@ -38,24 +51,57 @@ class EpisodeDownloadManager @Inject constructor(
     private val cacheManager: PlaybackCacheManager,
     private val rewriter: HlsManifestRewriter,
     private val adRuleStore: HlsAdRuleStore,
-    private val dao: DownloadTaskDao
+    private val dao: DownloadTaskDao,
+    private val network: NetworkStatus
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val workerMutex = Mutex()
-    private val workerRunning = AtomicBoolean(false)
-    private val activeTaskId = AtomicLong(-1L)
-    /** 0=none, 1=pause, 2=cancel */
-    private val stopMode = AtomicLong(0L)
+    private val commandMutex = Mutex()
+    private val statsMutex = Mutex()
+    private val statsRequests = Channel<Unit>(Channel.CONFLATED)
+    // Accessed only with commandMutex. Each attempt owns its own cancellation and Call.
+    private var active: ActiveDownload? = null
 
-    private val _cacheBytes = MutableStateFlow(cacheManager.cacheSizeBytes())
+    private val _cacheBytes = MutableStateFlow(0L)
     val cacheBytes: StateFlow<Long> = _cacheBytes.asStateFlow()
 
-    val tasks: Flow<List<DownloadTask>> = dao.observeAll().map { list ->
-        list.map { it.toDomain() }
+    // Acquire the command lock before construction returns: a concurrent enqueue cannot be
+    // mistaken for a queued record left behind by a previous process.
+    private val initialization = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        commandMutex.withLock { dao.pauseInterruptedTasks(System.currentTimeMillis()) }
+    }
+
+    init {
+        scope.launch {
+            for (ignored in statsRequests) updateCacheBytes()
+        }
+        scope.launch {
+            network.online.collect { online ->
+                commandMutex.withLock {
+                    if (online) {
+                        startNextLocked()
+                    } else {
+                        val attempt = active ?: return@withLock
+                        if (dao.queueIfRunning(attempt.taskId, System.currentTimeMillis()) > 0) {
+                            attempt.cancel()
+                            finishStoppedLocked(attempt)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val tasks: Flow<List<DownloadTask>> = flow {
+        initialization.join()
+        emitAll(dao.observeAll().map { list -> list.map { it.toDomain() } })
     }
 
     fun refreshCacheBytes() {
-        _cacheBytes.value = cacheManager.cacheSizeBytes()
+        statsRequests.trySend(Unit)
+    }
+
+    private suspend fun updateCacheBytes() {
+        statsMutex.withLock { _cacheBytes.value = cache.totalBytes() }
     }
 
     suspend fun enqueue(
@@ -70,411 +116,242 @@ class EpisodeDownloadManager @Inject constructor(
         if (url.isBlank() || !url.contains("m3u8", ignoreCase = true)) {
             return Result.failure(IllegalArgumentException("仅支持 HLS/m3u8 下载"))
         }
-        return runCatching {
-            val existing = dao.getBySourceUrl(url)
-            if (existing != null) {
-                when (existing.status) {
-                    DownloadTask.STATUS_RUNNING,
-                    DownloadTask.STATUS_QUEUED -> {
-                        ensureWorker()
-                        existing.id
+        return try {
+            val id = commandMutex.withLock {
+                val existing = dao.getBySourceUrl(url)
+                val id = if (existing != null) {
+                    // An explicit download request also verifies a previously completed tree.
+                    if (existing.status != DownloadTask.STATUS_RUNNING &&
+                        existing.status != DownloadTask.STATUS_QUEUED
+                    ) {
+                        dao.updateStatus(existing.id, DownloadTask.STATUS_QUEUED, System.currentTimeMillis())
                     }
-                    DownloadTask.STATUS_COMPLETED -> {
-                        // Incomplete complete edge-case or user wants fill — keep visible.
-                        if (existing.progress < 100) {
-                            patch(
-                                id = existing.id,
-                                progress = existing.progress.coerceAtLeast(0),
-                                status = if (existing.progress >= 100) {
-                                    DownloadTask.STATUS_COMPLETED
-                                } else {
-                                    DownloadTask.STATUS_QUEUED
-                                },
-                                total = existing.totalSegments,
-                                cached = existing.cachedSegments,
-                                adDetected = existing.adSegmentsDetected,
-                                adRemoved = existing.adSegmentsRemoved,
-                                error = null
-                            )
-                            if (existing.progress < 100) ensureWorker()
-                        }
-                        existing.id
-                    }
-                    else -> {
-                        // Paused / cancelled / failed — resume without wiping disk progress.
-                        patch(
-                            id = existing.id,
-                            progress = existing.progress,
-                            status = DownloadTask.STATUS_QUEUED,
-                            total = existing.totalSegments,
-                            cached = existing.cachedSegments,
-                            adDetected = existing.adSegmentsDetected,
-                            adRemoved = existing.adSegmentsRemoved,
-                            error = null
+                    existing.id
+                } else {
+                    dao.insert(
+                        DownloadTaskEntity(
+                            videoId = videoId,
+                            videoName = videoName,
+                            episodeTitle = episodeTitle,
+                            episodeIndex = episodeIndex,
+                            sourceKey = sourceKey,
+                            sourceUrl = url,
+                            status = DownloadTask.STATUS_QUEUED
                         )
-                        ensureWorker()
-                        existing.id
-                    }
-                }
-            } else {
-                val now = System.currentTimeMillis()
-                val id = dao.insert(
-                    DownloadTaskEntity(
-                        videoId = videoId,
-                        videoName = videoName,
-                        episodeTitle = episodeTitle,
-                        episodeIndex = episodeIndex,
-                        sourceKey = sourceKey,
-                        sourceUrl = url,
-                        progress = 0,
-                        status = DownloadTask.STATUS_QUEUED,
-                        totalSegments = 0,
-                        cachedSegments = 0,
-                        adSegmentsDetected = 0,
-                        adSegmentsRemoved = 0,
-                        errorMessage = null,
-                        createdAt = now,
-                        updatedAt = now
                     )
-                )
-                ensureWorker()
-                Log.i(TAG, "task enqueued id=$id url=${url.take(96)}")
+                }
+                startNextLocked()
                 id
             }
+            Result.success(id)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
         }
     }
 
     fun pause(taskId: Long) {
-        scope.launch {
-            val task = dao.getById(taskId) ?: return@launch
-            pauseTask(task, reason = "id")
+        command {
+            val task = dao.getById(taskId) ?: return@command
+            if (task.status == DownloadTask.STATUS_RUNNING || task.status == DownloadTask.STATUS_QUEUED) {
+                stopLocked(taskId, DownloadTask.STATUS_PAUSED)
+            }
         }
     }
 
-    private suspend fun pauseTask(task: DownloadTaskEntity, reason: String) {
-        when (task.status) {
-            DownloadTask.STATUS_RUNNING -> {
-                if (activeTaskId.get() == task.id) stopMode.set(STOP_PAUSE)
-                // Optimistic UI update; worker will also write PAUSED when it stops.
-                patch(
-                    id = task.id,
-                    progress = task.progress,
-                    status = DownloadTask.STATUS_PAUSED,
-                    total = task.totalSegments,
-                    cached = task.cachedSegments,
-                    adDetected = task.adSegmentsDetected,
-                    adRemoved = task.adSegmentsRemoved,
-                    error = null
-                )
-                Log.i(TAG, "task pause id=${task.id} reason=$reason (running)")
-            }
-            DownloadTask.STATUS_QUEUED -> {
-                patch(
-                    id = task.id,
-                    progress = task.progress,
-                    status = DownloadTask.STATUS_PAUSED,
-                    total = task.totalSegments,
-                    cached = task.cachedSegments,
-                    adDetected = task.adSegmentsDetected,
-                    adRemoved = task.adSegmentsRemoved,
-                    error = null
-                )
-                Log.i(TAG, "task pause id=${task.id} reason=$reason (queued)")
-            }
-            else -> Unit
-        }
+    fun markOfflineCopyMissing(taskId: Long) {
+        command { dao.markOfflineCopyMissing(taskId, System.currentTimeMillis()) }
     }
 
-    fun resume(taskId: Long) {
-        scope.launch {
-            val task = dao.getById(taskId) ?: return@launch
-            if (task.status == DownloadTask.STATUS_RUNNING ||
-                task.status == DownloadTask.STATUS_QUEUED
+    fun resume(taskId: Long): Job =
+        command {
+            val task = dao.getById(taskId) ?: return@command
+            if (task.status != DownloadTask.STATUS_RUNNING &&
+                task.status != DownloadTask.STATUS_QUEUED
             ) {
-                ensureWorker()
-                return@launch
+                dao.updateStatus(taskId, DownloadTask.STATUS_QUEUED, System.currentTimeMillis())
             }
-            if (task.status == DownloadTask.STATUS_COMPLETED && task.progress >= 100) {
-                return@launch
-            }
-            stopMode.set(STOP_NONE)
-            patch(
-                id = taskId,
-                progress = task.progress,
-                status = DownloadTask.STATUS_QUEUED,
-                total = task.totalSegments,
-                cached = task.cachedSegments,
-                adDetected = task.adSegmentsDetected,
-                adRemoved = task.adSegmentsRemoved,
-                error = null
-            )
-            ensureWorker()
-            Log.i(TAG, "task resume id=$taskId progress=${task.progress}")
+            startNextLocked()
         }
-    }
 
     fun cancel(taskId: Long) {
-        scope.launch {
-            if (activeTaskId.get() == taskId) {
-                stopMode.set(STOP_CANCEL)
-            }
-            val task = dao.getById(taskId) ?: return@launch
-            if (task.status == DownloadTask.STATUS_COMPLETED) return@launch
-            patch(
-                id = taskId,
-                progress = task.progress,
-                status = DownloadTask.STATUS_CANCELLED,
-                total = task.totalSegments,
-                cached = task.cachedSegments,
-                adDetected = task.adSegmentsDetected,
-                adRemoved = task.adSegmentsRemoved,
-                error = null
-            )
+        command {
+            val task = dao.getById(taskId) ?: return@command
+            if (task.status != DownloadTask.STATUS_COMPLETED) stopLocked(taskId, DownloadTask.STATUS_CANCELLED)
         }
     }
 
     fun deleteTask(taskId: Long) {
-        scope.launch {
-            if (activeTaskId.get() == taskId) stopMode.set(STOP_CANCEL)
+        command {
+            val attempt = active?.takeIf { it.taskId == taskId }
+            attempt?.cancel()
             dao.delete(taskId)
+            finishStoppedLocked(attempt)
+            startNextLocked()
         }
     }
 
-    fun clearAllTasksAndCache() {
-        scope.launch {
-            stopMode.set(STOP_CANCEL)
-            dao.deleteAll()
-            cache.clearAll()
-            refreshCacheBytes()
-            Log.i(TAG, "cleared all download tasks and cache")
+    fun clearAllTasksAndCache(onComplete: (Result<Unit>) -> Unit = {}) {
+        command {
+            val result = runCatching {
+                val attempt = active
+                attempt?.cancel()
+                // The cache epoch then fences other old cache writers; our own worker is gone.
+                finishStoppedLocked(attempt)
+                dao.deleteAll()
+                cache.clearAll()
+                updateCacheBytes()
+            }
+            onComplete(result)
         }
     }
 
-    private fun ensureWorker() {
-        if (!workerRunning.compareAndSet(false, true)) return
-        scope.launch {
-            try {
-                workerMutex.withLock {
-                    while (true) {
-                        val next = dao.getAll().firstOrNull {
-                            it.status == DownloadTask.STATUS_QUEUED
-                        } ?: break
-                        runTask(next)
+    // UNDISPATCHED reserves the mutex in invocation order, including pause immediately followed
+    // by resume. Blocking HTTP runs only in the separate attempt job, never under this mutex.
+    private fun command(block: suspend () -> Unit): Job =
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            commandMutex.withLock { block() }
+        }
+
+    private suspend fun stopLocked(taskId: Long, status: String) {
+        val attempt = active?.takeIf { it.taskId == taskId }
+        attempt?.cancel()
+        dao.updateStatus(taskId, status, System.currentTimeMillis())
+        finishStoppedLocked(attempt)
+        startNextLocked()
+    }
+
+    private suspend fun finishStoppedLocked(attempt: ActiveDownload?) {
+        if (attempt == null) return
+        attempt.job.join()
+        if (active === attempt) active = null
+    }
+
+    private suspend fun startNextLocked() {
+        if (active != null || !network.online.value) return
+        val next = dao.getAll().firstOrNull { it.status == DownloadTask.STATUS_QUEUED } ?: return
+        dao.updateStatus(next.id, DownloadTask.STATUS_RUNNING, System.currentTimeMillis())
+        val attempt = ActiveDownload(next.id)
+        attempt.job = scope.launch(start = CoroutineStart.LAZY) { runTask(next, attempt) }
+        active = attempt
+        attempt.job.invokeOnCompletion {
+            scope.launch {
+                commandMutex.withLock {
+                    if (active === attempt) {
+                        active = null
+                        startNextLocked()
                     }
-                }
-            } finally {
-                workerRunning.set(false)
-                if (dao.getAll().any { it.status == DownloadTask.STATUS_QUEUED }) {
-                    ensureWorker()
                 }
             }
         }
+        attempt.job.start()
     }
 
-    private suspend fun runTask(entity: DownloadTaskEntity) {
+    private suspend fun runTask(entity: DownloadTaskEntity, attempt: ActiveDownload) {
         val id = entity.id
-        // Skip if user paused/cancelled while queued.
-        val latest = dao.getById(id) ?: return
-        if (latest.status == DownloadTask.STATUS_PAUSED ||
-            latest.status == DownloadTask.STATUS_CANCELLED ||
-            latest.status == DownloadTask.STATUS_COMPLETED
-        ) {
-            return
+        try {
+            try {
+                downloadEpisode(entity, attempt, refresh = false)
+            } catch (expired: ExpiredDownloadAddress) {
+                if (!network.online.value) throw expired
+                downloadEpisode(entity, attempt, refresh = true)
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            attempt.ensureActive()
+            if (network.online.value) {
+                Log.e(TAG, "task failed id=$id err=${error.message}", error)
+                fail(id, error.message ?: "下载失败")
+            } else {
+                dao.queueIfRunning(id, System.currentTimeMillis())
+            }
+        } finally {
+            refreshCacheBytes()
         }
-        activeTaskId.set(id)
-        stopMode.set(STOP_NONE)
-        Log.i(TAG, "task start id=$id url=${entity.sourceUrl.take(96)}")
+    }
+
+    private suspend fun downloadEpisode(entity: DownloadTaskEntity, attempt: ActiveDownload, refresh: Boolean) {
+        val id = entity.id
+        val plan = collectEpisodePlan(entity.sourceUrl, attempt, refresh)
+        if (plan.resources.isEmpty()) throw IOException("未解析到可下载分片")
+        val total = plan.resources.size
+        var processed = 0
+        var adDetected = 0
+        var contentCached = 0
+
+        val mediaUrls = plan.resources.filter { it.isMedia }.map { it.url }
+        val urlAds = if (plan.mediaPlaylistUrl != null && mediaUrls.isNotEmpty()) {
+            adRuleStore.matchingAdUrls(plan.mediaPlaylistUrl, mediaUrls, recordHits = false)
+                .mapTo(hashSetOf()) { normalize(it) }
+        } else {
+            emptySet()
+        }
+        // Protect the whole discovered tree before fetching any of its media/key/map bytes.
+        attempt.ensureActive()
+        cache.protect(plan.playlistUrls + plan.resources.map { it.url })
+        for (item in plan.resources) {
+            attempt.ensureActive()
+            val isAd = cache.withResourceLock(item.url, checkCancelled = attempt::ensureActive) {
+                attempt.ensureActive()
+                // Keep referenced bytes: a rule can be disabled, and a playing session
+                // may already have received the original manifest.
+                if (!cache.isCached(item.url)) downloadOne(item.url, attempt)
+                attempt.ensureActive()
+                item.isMedia && (normalize(item.url) in urlAds || classifyMedia(
+                    playlistUrl = item.playlistUrl ?: plan.mediaPlaylistUrl ?: entity.sourceUrl,
+                    segmentUrl = item.url
+                ))
+            }
+            attempt.ensureActive()
+            processed += 1
+            if (isAd) {
+                adDetected += 1
+            } else if (item.isMedia) {
+                contentCached += 1
+            }
+            if (processed == total || processed % PROGRESS_EVERY == 0) {
+                patch(
+                    id = id,
+                    progress = progressOf(processed, total),
+                    status = DownloadTask.STATUS_RUNNING,
+                    total = total,
+                    cached = contentCached,
+                    adDetected = adDetected,
+                    adRemoved = 0,
+                    error = null
+                )
+                delay(ITEM_YIELD_MS)
+            }
+        }
+
+        // Publish child manifests before their parents, after their resources have been saved.
+        plan.renewedManifests.entries.toList().asReversed().forEach { (url, body) ->
+            cache.withResourceLock(url, checkCancelled = attempt::ensureActive) {
+                attempt.ensureActive()
+                cache.writeText(url, HLS_CONTENT_TYPE, body)
+            }
+        }
+        attempt.ensureActive()
         patch(
             id = id,
-            progress = entity.progress.coerceAtLeast(0),
-            status = DownloadTask.STATUS_RUNNING,
-            total = entity.totalSegments,
-            cached = entity.cachedSegments,
-            adDetected = entity.adSegmentsDetected,
-            adRemoved = entity.adSegmentsRemoved,
+            progress = 100,
+            status = DownloadTask.STATUS_COMPLETED,
+            total = total,
+            cached = contentCached,
+            adDetected = adDetected,
+            adRemoved = 0,
             error = null
         )
-        try {
-            val plan = collectEpisodePlan(entity.sourceUrl)
-            if (plan.resources.isEmpty()) {
-                fail(id, "未解析到可下载分片")
-                return
-            }
-            val total = plan.resources.size
-            var processed = 0
-            var adDetected = 0
-            var adRemoved = 0
-            var contentCached = 0
-            var skippedCached = 0
-            var networkFetched = 0
-
-            val mediaUrls = plan.resources.filter { it.isMedia }.map { it.url }
-            val urlAds = if (plan.mediaPlaylistUrl != null && mediaUrls.isNotEmpty()) {
-                adRuleStore.matchingAdUrls(plan.mediaPlaylistUrl, mediaUrls, recordHits = false)
-                    .mapTo(hashSetOf()) { normalize(it) }
-            } else {
-                emptySet()
-            }
-            val strippedAds = linkedSetOf<String>().apply { addAll(urlAds) }
-
-            // Full playlist fetch (ads included for CDN chains). Playback strips ads separately.
-            for (item in plan.resources) {
-                val mode = stopMode.get()
-                if (mode != STOP_NONE) {
-                    val status = if (mode == STOP_PAUSE) {
-                        DownloadTask.STATUS_PAUSED
-                    } else {
-                        DownloadTask.STATUS_CANCELLED
-                    }
-                    Log.i(
-                        TAG,
-                        "task stop mode=$mode id=$id status=$status " +
-                            "processed=$processed skip=$skippedCached net=$networkFetched"
-                    )
-                    patch(
-                        id = id,
-                        progress = progressOf(processed, total),
-                        status = status,
-                        total = total,
-                        cached = contentCached,
-                        adDetected = adDetected,
-                        adRemoved = adRemoved,
-                        error = null
-                    )
-                    return
-                }
-
-                val key = normalize(item.url)
-                val onDisk = cache.isCached(item.url)
-                val knownAd = item.isMedia && key in urlAds
-
-                when {
-                    knownAd && onDisk -> {
-                        cache.removeData(item.url)
-                        strippedAds.add(item.url)
-                        adDetected += 1
-                        adRemoved += 1
-                        processed += 1
-                        skippedCached += 1
-                    }
-                    // Content / key / map already cached — skip network.
-                    onDisk -> {
-                        processed += 1
-                        skippedCached += 1
-                        if (item.isMedia) {
-                            val classified = classifyMedia(
-                                playlistUrl = item.playlistUrl
-                                    ?: plan.mediaPlaylistUrl
-                                    ?: entity.sourceUrl,
-                                segmentUrl = item.url,
-                                preMarkedAd = false
-                            )
-                            if (classified.isAd) {
-                                strippedAds.add(item.url)
-                                adDetected += 1
-                                if (classified.removed) adRemoved += 1
-                            } else {
-                                contentCached += 1
-                            }
-                        }
-                    }
-                    // Missing — real network download (resume point).
-                    else -> {
-                        val ok = downloadOne(item.url)
-                        if (!ok) {
-                            fail(id, "分片下载失败: ${item.url.substringAfterLast('/')}")
-                            return
-                        }
-                        networkFetched += 1
-                        processed += 1
-                        if (item.isMedia) {
-                            val classified = classifyMedia(
-                                playlistUrl = item.playlistUrl
-                                    ?: plan.mediaPlaylistUrl
-                                    ?: entity.sourceUrl,
-                                segmentUrl = item.url,
-                                preMarkedAd = false
-                            )
-                            if (classified.isAd) {
-                                strippedAds.add(item.url)
-                                adDetected += 1
-                                if (classified.removed) adRemoved += 1
-                            } else if (cache.isCached(item.url)) {
-                                contentCached += 1
-                            }
-                        }
-                    }
-                }
-
-                if (processed == total || processed % PROGRESS_EVERY == 0) {
-                    if (strippedAds.isNotEmpty()) {
-                        adRuleStore.rememberStrippedAdUrls(strippedAds)
-                    }
-                    patch(
-                        id = id,
-                        progress = progressOf(processed, total),
-                        status = DownloadTask.STATUS_RUNNING,
-                        total = total,
-                        cached = contentCached,
-                        adDetected = adDetected,
-                        adRemoved = adRemoved,
-                        error = null
-                    )
-                    Log.i(
-                        TAG,
-                        "task progress id=$id $processed/$total " +
-                            "content=$contentCached ad=$adDetected removed=$adRemoved " +
-                            "skip=$skippedCached net=$networkFetched"
-                    )
-                }
-                // Only yield after real network work; resume skip should be fast.
-                if (networkFetched > 0 && networkFetched % PROGRESS_EVERY == 0) {
-                    delay(ITEM_YIELD_MS)
-                }
-            }
-
-            if (strippedAds.isNotEmpty()) {
-                adRuleStore.rememberStrippedAdUrls(strippedAds)
-            }
-            patch(
-                id = id,
-                progress = 100,
-                status = DownloadTask.STATUS_COMPLETED,
-                total = total,
-                cached = contentCached,
-                adDetected = adDetected,
-                adRemoved = adRemoved,
-                error = null
-            )
-            refreshCacheBytes()
-            Log.i(
-                TAG,
-                "task completed id=$id total=$total content=$contentCached " +
-                    "ad=$adDetected removed=$adRemoved skip=$skippedCached net=$networkFetched"
-            )
-        } catch (error: Exception) {
-            Log.e(TAG, "task failed id=$id err=${error.message}", error)
-            fail(id, error.message ?: "下载失败")
-        } finally {
-            activeTaskId.set(-1L)
-            stopMode.set(STOP_NONE)
-            refreshCacheBytes()
-        }
+        Log.i(TAG, "task completed id=$id total=$total content=$contentCached ad=$adDetected")
     }
-
-    private data class Classified(
-        val isAd: Boolean,
-        val removed: Boolean
-    )
 
     private fun classifyMedia(
         playlistUrl: String,
-        segmentUrl: String,
-        preMarkedAd: Boolean
-    ): Classified {
-        if (!isMediaSegmentUrl(segmentUrl)) {
-            return Classified(isAd = false, removed = false)
-        }
+        segmentUrl: String
+    ): Boolean {
+        if (!isMediaSegmentUrl(segmentUrl)) return false
         val fingerprint = cache.contentFingerprint(segmentUrl)
         val matched = adRuleStore.matchingAdRules(
             playlistUrl = playlistUrl,
@@ -482,15 +359,7 @@ class EpisodeDownloadManager @Inject constructor(
             contentFingerprint = fingerprint,
             recordHits = false
         )
-        val isAd = matched.isNotEmpty() || preMarkedAd
-        if (!isAd) {
-            return Classified(isAd = false, removed = false)
-        }
-        val hadBytes = cache.isCached(segmentUrl)
-        if (hadBytes) {
-            cache.removeData(segmentUrl)
-        }
-        return Classified(isAd = true, removed = hadBytes)
+        return matched.isNotEmpty()
     }
 
     private data class ResourceItem(
@@ -501,28 +370,45 @@ class EpisodeDownloadManager @Inject constructor(
 
     private data class EpisodePlan(
         val resources: List<ResourceItem>,
-        val mediaPlaylistUrl: String?
+        val mediaPlaylistUrl: String?,
+        val playlistUrls: List<String>,
+        val renewedManifests: Map<String, String>
     )
 
-    private suspend fun collectEpisodePlan(rootUrl: String): EpisodePlan {
+    private fun collectEpisodePlan(rootUrl: String, attempt: ActiveDownload, refresh: Boolean): EpisodePlan {
         val ordered = linkedSetOf<String>()
-        val mediaPlaylists = linkedSetOf<String>()
+        val playlists = linkedSetOf<String>()
+        val mediaUrls = linkedSetOf<String>()
+        val renewedManifests = linkedMapOf<String, String>()
         var mediaPlaylistUrl: String? = null
 
-        fun walk(playlistUrl: String, depth: Int) {
+        fun walk(playlistUrl: String, depth: Int, primary: Boolean = true) {
             if (depth > 2) return
-            val body = downloadPlaylistText(playlistUrl) ?: return
-            cache.writeText(playlistUrl, HLS_CONTENT_TYPE, body)
+            attempt.ensureActive()
+            if (!playlists.add(playlistUrl)) return
+            // Protect manifests before publishing them too, including the root/master.
+            cache.protect(listOf(playlistUrl))
+            val body = downloadPlaylistText(playlistUrl, attempt, refresh)
+            if (refresh) renewedManifests[playlistUrl] = body
             val children = rewriter.extractChildManifestUrls(playlistUrl, body)
             val media = rewriter.extractMediaSegments(playlistUrl, body)
             if (media.isEmpty() && children.isNotEmpty()) {
-                val pick = if (children.size == 1) children.first() else children[children.size / 2]
-                walk(pick, depth + 1)
+                val variants = rewriter.variants(playlistUrl, body)
+                val pick = variants.getOrNull(variants.size / 2)
+                walk(pick?.url ?: children[children.size / 2], depth + 1, primary)
+                rewriter.audioRendition(playlistUrl, body, pick?.audioGroup)?.let { audio ->
+                    walk(audio, depth + 1, primary = false)
+                }
                 return
             }
             if (media.isNotEmpty()) {
-                mediaPlaylistUrl = playlistUrl
-                mediaPlaylists.add(playlistUrl)
+                if (!body.lineSequence().any { it.trim().equals("#EXT-X-ENDLIST", ignoreCase = true) }) {
+                    throw IOException("直播清单尚未结束，暂不支持离线下载")
+                }
+                if (primary) {
+                    mediaPlaylistUrl = playlistUrl
+                    mediaUrls.addAll(media.map { it.url })
+                }
             }
             val rewritten = rewriter.rewrite(
                 playlistUrl = playlistUrl,
@@ -533,51 +419,101 @@ class EpisodeDownloadManager @Inject constructor(
         }
         walk(rootUrl, 0)
 
-        val mediaUrlSet = mediaPlaylistUrl?.let { pl ->
-            rewriter.extractMediaSegments(pl, cache.cachedText(pl).orEmpty())
-                .map { it.url }
-                .toSet()
-        }.orEmpty()
-
         val resources = ordered.map { url ->
             ResourceItem(
                 url = url,
                 playlistUrl = mediaPlaylistUrl,
-                isMedia = url in mediaUrlSet || isMediaSegmentUrl(url)
+                isMedia = url in mediaUrls
             )
         }
-        return EpisodePlan(resources = resources, mediaPlaylistUrl = mediaPlaylistUrl)
+        return EpisodePlan(resources, mediaPlaylistUrl, playlists.toList(), renewedManifests)
     }
 
-    private fun downloadPlaylistText(url: String): String? {
-        cache.cachedText(url)?.takeIf { it.isNotBlank() }?.let { return it }
-        val request = Request.Builder().url(url).get().build()
-        return okHttpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                Log.e(TAG, "playlist http ${response.code} $url")
-                return@use null
+    private fun downloadPlaylistText(url: String, attempt: ActiveDownload, refresh: Boolean): String = cache.withResourceLock(url, checkCancelled = attempt::ensureActive) {
+        attempt.ensureActive()
+        if (!refresh) cache.cachedText(url)?.takeIf(::isReusableHlsPlaylist)?.let { return@withResourceLock it }
+        val request = Request.Builder().url(url).apply {
+            if (refresh) header("Cache-Control", "no-cache")
+        }.build()
+        attempt.withCall(okHttpClient.newCall(request)) { response ->
+            if (response.code in HlsProxyFailure.expiredStatusCodes) throw ExpiredDownloadAddress("清单", response.code)
+            if (response.code != 200) throw IOException("清单请求失败: HTTP ${response.code}")
+            val body = response.body ?: throw IOException("清单内容为空")
+            val text = attempt.checkedInput(body.byteStream()).bufferedReader().readText()
+            attempt.ensureActive()
+            if (text.isBlank()) throw IOException("清单内容为空")
+            if (!refresh && isReusableHlsPlaylist(text)) {
+                cache.writeText(url, HLS_CONTENT_TYPE, text)
             }
-            response.body?.string()?.takeIf { it.isNotBlank() }
+            text
         }
     }
 
-    private fun downloadOne(url: String): Boolean {
-        return runCatching {
-            val request = Request.Builder().url(url).get().build()
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    Log.e(TAG, "segment http ${response.code} ${url.takeLast(48)}")
-                    return@use false
-                }
-                val body = response.body ?: return@use false
-                cache.writeFromStream(
-                    url = url,
-                    contentType = body.contentType()?.toString(),
-                    input = body.byteStream()
-                )
-                true
+    /** Called while holding the resource lock, after a second cache lookup. */
+    private fun downloadOne(url: String, attempt: ActiveDownload) {
+        attempt.withCall(okHttpClient.newCall(Request.Builder().url(url).get().build())) { response ->
+            if (response.code in HlsProxyFailure.expiredStatusCodes) throw ExpiredDownloadAddress("分片", response.code)
+            if (response.code != 200) throw IOException("分片请求失败: HTTP ${response.code}")
+            val body = response.body ?: throw IOException("分片内容为空")
+            cache.writeFromStream(
+                url = url,
+                contentType = body.contentType()?.toString(),
+                input = attempt.checkedInput(body.byteStream()),
+                expectedLength = body.contentLength().takeIf { it >= 0L }
+            )
+        }
+    }
+
+    private class ExpiredDownloadAddress(resourceType: String, statusCode: Int) :
+        IOException("${resourceType}请求失败: HTTP $statusCode")
+
+    private class ActiveDownload(val taskId: Long) {
+        lateinit var job: Job
+        private val callLock = Any()
+        @Volatile private var stopped = false
+        private var call: Call? = null
+
+        fun cancel() {
+            synchronized(callLock) {
+                stopped = true
+                call?.cancel()
             }
-        }.getOrDefault(false)
+            job.cancel()
+        }
+
+        fun ensureActive() {
+            job.ensureActive()
+            if (stopped) throw CancellationException("Download stopped")
+        }
+
+        fun <T> withCall(next: Call, block: (Response) -> T): T {
+            synchronized(callLock) {
+                ensureActive()
+                call = next
+            }
+            try {
+                return next.execute().use { response ->
+                    ensureActive()
+                    block(response).also { ensureActive() }
+                }
+            } finally {
+                synchronized(callLock) { if (call === next) call = null }
+            }
+        }
+
+        // Check both sides of a blocking read: a cancelled/slow body must not publish partial
+        // bytes even when a custom interceptor or network stream returns after cancellation.
+        fun checkedInput(input: InputStream): InputStream = object : FilterInputStream(input) {
+            override fun read(): Int {
+                ensureActive()
+                return `in`.read().also { ensureActive() }
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                ensureActive()
+                return `in`.read(buffer, offset, length).also { ensureActive() }
+            }
+        }
     }
 
     private suspend fun patch(
@@ -599,7 +535,8 @@ class EpisodeDownloadManager @Inject constructor(
             adSegmentsDetected = adDetected.coerceAtLeast(0),
             adSegmentsRemoved = adRemoved.coerceAtLeast(0),
             errorMessage = error,
-            updatedAt = System.currentTimeMillis()
+            updatedAt = System.currentTimeMillis(),
+            onlyIfRunning = true
         )
     }
 
@@ -614,7 +551,8 @@ class EpisodeDownloadManager @Inject constructor(
             adSegmentsDetected = current?.adSegmentsDetected ?: 0,
             adSegmentsRemoved = current?.adSegmentsRemoved ?: 0,
             errorMessage = message,
-            updatedAt = System.currentTimeMillis()
+            updatedAt = System.currentTimeMillis(),
+            onlyIfRunning = true
         )
     }
 
@@ -659,8 +597,5 @@ class EpisodeDownloadManager @Inject constructor(
         private const val HLS_CONTENT_TYPE = "application/vnd.apple.mpegurl"
         private const val ITEM_YIELD_MS = 20L
         private const val PROGRESS_EVERY = 3
-        private const val STOP_NONE = 0L
-        private const val STOP_PAUSE = 1L
-        private const val STOP_CANCEL = 2L
     }
 }

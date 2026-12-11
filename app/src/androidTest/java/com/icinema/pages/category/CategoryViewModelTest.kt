@@ -1,5 +1,7 @@
 package com.icinema.pages.category
 
+import com.icinema.testNetworkStatus
+
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
@@ -62,7 +64,7 @@ class CategoryViewModelTest {
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                CategoryViewModel(bizPort, CategoryReducer(), store) as T
+                CategoryViewModel(bizPort, CategoryReducer(), store, testNetworkStatus()) as T
         }
         return ViewModelProvider(viewModelStore, factory)[CategoryViewModel::class.java]
     }
