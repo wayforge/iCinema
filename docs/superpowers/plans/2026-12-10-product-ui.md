@@ -124,7 +124,7 @@ enum class ICinemaButtonVariant { Standard, Compact }
 **Interfaces:** 维持 `onOpenPlayer(sourceKey, episodeIndex)`、既有intents与投屏回调。按[V1.3 App交接](../../design/icinema/episode-panel-v1.3.md)：共享内容输出onPlay/onMore，主体调用既有SelectEpisode+onOpenPlayer；更多捕获独立目标，不借切换当前集完成下载/投屏。
 
 - [ ] 先测稀疏index、零源及独立命中：如[0,3,8]第三项主体一次播放8，更多只捕获8、不播放、不写历史；菜单下载/投屏仍携带原sourceKey/8，不改变已有电视媒体。
-- [ ] 88dp海报与信息区compact播放 → 两行简介 → 最多三行选集。进度放稳定结构按钮内部，无独立行；同字号有无历史下方位置稳定。完整简介用弹层。
+- [ ] 96×144dp海报与信息区compact播放 → 两行简介 → 最多三行选集。compact使用48dp低强调胶囊与主色播放圆标，时间同行，无进度保留槽位，移除重复“从头播放”；同字号有无历史下方位置稳定。完整简介用弹层。
 - [ ] 从既有历史链映射源/index/position/completed；未完继续、已完优先下一有效条目、末集不循环；不改数据库或凭百分比猜完成。
 - [ ] 取消详情切源UI，沿用过滤后video.playSources和既有恢复结果；零条禁用。播放器原选源保留，不把多源误当只有一条。
 - [ ] 共享EpisodePicker内容：单集行/少量网格/长名列表，主体和⋮各48dp以上；长列表三行预览+全部入口。复用范围helper与Lazy稳定key，首次续看50附近，首/末/续看导航，同上下文关闭重开保留浏览。

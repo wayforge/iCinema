@@ -94,7 +94,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | ICinemaTopBar | title、可选 onBack、actions slot | 返回和操作回调 | 二级页标题居中，64dp 内容高，左右操作对称预留；24dp 返回图标视觉框对齐正文左边缘，48dp 命中区外延12dp；不调用 finish / startActivity |
 | ICinemaScaffold | topBar、bottomBar、status、snackbar、content slots | 向内容传递 PaddingValues | 唯一分配安全区归属 |
-| ICinemaPrimaryButton | label、supportingLabel?、enabled、loading、variant、onClick | 一次点击回调 | standard minHeight56；compact minHeight48、14sp标签、20dp图标，用于详情信息区；长label自增高，loading不改变布局宽度 |
+| ICinemaPrimaryButton | label、supportingLabel?、enabled、loading、variant、onClick | 一次点击回调 | standard minHeight56；详情compact minHeight48，低强调胶囊surfaceContainer底、30dp主色播放圆标、16dp图标、13sp标签及11sp同行时间；无进度保留槽位，不重复“从头播放”；长label自增高，loading不改变布局宽度，其他按钮外观不变 |
 | ICinemaIconAction | label、icon、enabled、selected?、onClick | 有名称和状态的点击 | 最小 48，无标签图标不得使用 |
 | ICinemaPoster | imageUrl?、titleForFallback、modifier | 图片加载 / 错误占位 | 单纯图片可装饰性；点击交给外层媒体组件 |
 | ICinemaPosterCard | title、metadata?、imageUrl?、onClick | 查看详情回调 | 无 Video 模型依赖；名称和内容描述不重复朗读 |
@@ -122,6 +122,8 @@ flowchart LR
 | DownloadTaskCard | task.canPlay / canPause / canResume 等判定留在下载 feature；容器与动作外观复用 |
 
 兼容转发函数必须调用新组件，不能保留旧调色板；完成所有调用方迁移后仅删除本次确认无引用的重复定义。不要把未知来源的未提交文件当垃圾清理。
+
+EpisodePicker默认采用紧凑变体：数字单行、最小行高48dp、间距6dp、无内部竖分隔线、普通格弱边界；当前项小图标与语义并存。完整历史/播放状态放外部说明行，不为每格预留第二行。主体和更多仍分别至少48×48dp且不重叠，长名及大字体允许自然增高；详情预览和全集内容使用同一视觉原语。
 
 ## 7. Inset、滚动与模态契约
 

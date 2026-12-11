@@ -41,13 +41,14 @@
 .app-scroll { padding-bottom:32px }
 .media-row:first-child { padding-top:12px }
 .detail-scroll { padding-top:12px }
-.detail-scroll .hero { gap:16px; margin:0 0 12px }
-.detail-scroll .hero>.poster { width:88px }
-.detail-scroll .hero-copy { padding-top:3px }
-.detail-scroll .hero-copy h1 { font-size:calc(26px * var(--scale)); margin-bottom:8px; letter-spacing:-.6px }
-.detail-scroll .hero-copy .sub { font-size:calc(13px * var(--scale)); line-height:1.5 }
-.hero-play { display:inline-flex; width:auto; max-width:100%; min-height:48px; padding:10px 14px; margin-top:12px; border-radius:12px; font-size:calc(14px * var(--scale))!important; text-align:left }
-.hero-play svg { width:20px; height:20px }
+.detail-scroll .hero { gap:18px; margin:0 0 12px; align-items:stretch }
+.detail-scroll .hero>.poster { width:96px; align-self:flex-start; border-radius:10px; box-shadow:inset 0 0 0 1px #ffffff12 }
+.detail-scroll .hero-copy { padding:0; min-height:144px; display:flex; flex-direction:column; justify-content:space-between }
+.detail-scroll .hero-copy h1 { font-size:calc(25px * var(--scale)); line-height:1.28; margin:0 0 9px; letter-spacing:-.5px; font-weight:650; overflow-wrap:anywhere }
+.detail-scroll .hero-copy .sub { font-size:calc(12px * var(--scale)); line-height:1.7 }
+.hero-play { display:inline-flex; width:100%; max-width:244px; min-height:48px; padding:7px 12px 7px 8px; margin-top:12px; border-radius:24px; font-size:calc(13px * var(--scale))!important; text-align:left; gap:10px; background:var(--container); color:var(--fg); border:1px solid var(--border) }
+.hero-play .play-disc { width:30px; height:30px; display:grid; place-items:center; border-radius:50%; flex-shrink:0; background:var(--primary); color:var(--on-primary) }
+.hero-play svg { width:16px; height:16px }
 .synopsis-preview { display:flex; gap:8px; align-items:flex-start; margin-bottom:20px }
 .synopsis-preview p { color:var(--sub); font-size:calc(14px * var(--scale)); line-height:1.65; margin:0; flex:1; min-width:0; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
 .synopsis-preview .text-btn { padding:0; min-width:48px; margin-top:-2px }
@@ -55,21 +56,24 @@
 .episode-title { display:flex; align-items:baseline; flex-wrap:wrap; gap:8px }
 .episode-hint { margin:12px 0 0; font-size:calc(12px * var(--scale)); color:var(--sub); line-height:1.6 }
 .phone button:active { filter:brightness(.88) }
-.hero-play { min-width:min(100%,180px); justify-content:flex-start; min-height:64px }
-.hero-play .play-copy { display:grid; grid-template-rows:1.5em 1.5em; font-size:calc(13px * var(--scale)); line-height:1.5; white-space:nowrap }
-.hero-play .play-copy small { font-size:inherit; font-weight:450 }
-.phone.large-text .hero-play .play-copy { font-size:calc(12px * var(--scale)) }
+.hero-play .play-copy { display:flex; flex:1; min-width:0; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 8px; font-size:calc(13px * var(--scale)); line-height:1.5 }
+.hero-play .play-copy>span { white-space:nowrap }
+.hero-play .play-copy small { min-width:3.4em; text-align:right; color:var(--sub); font-size:calc(11px * var(--scale)); font-weight:400; font-variant-numeric:tabular-nums }
+.hero-play .play-copy small.is-placeholder { visibility:hidden }
+.phone.large-text .detail-scroll .hero-copy { min-height:0; width:100% }
+.phone.large-text .hero-play { max-width:100% }
 .detail-scroll { scroll-padding-top:12px }
-.episode-grid { display:grid; grid-template-columns:repeat(var(--episode-columns,3),minmax(0,1fr)); gap:8px; margin-top:12px }
+.episode-grid { display:grid; grid-template-columns:repeat(var(--episode-columns,3),minmax(0,1fr)); gap:6px; margin-top:10px }
 .episode-grid.is-list { grid-template-columns:minmax(0,1fr) }
-.episode-cell { min-width:0; display:grid; grid-template-columns:minmax(48px,1fr) 48px; border:1px solid var(--border); background:var(--low); border-radius:10px; overflow:hidden }
+.episode-cell { min-width:0; display:grid; grid-template-columns:minmax(48px,1fr) 48px; border:1px solid transparent; background:var(--low); border-radius:8px; overflow:hidden }
 .episode-cell.is-current { border-color:var(--primary); background:var(--selected); color:var(--on-selected) }
-.episode-cell button { border:0; background:none; color:inherit; min-width:0; min-height:56px; padding:8px 4px; font-size:calc(14px * var(--scale)); line-height:1.5 }
-.episode-cell .episode-main { display:flex; align-items:center; justify-content:center; flex-direction:column; gap:2px; overflow-wrap:anywhere }
-.episode-cell .episode-more { border-left:1px solid var(--border); display:grid; place-items:center; padding:0; width:48px }
-.episode-cell small { font-size:calc(11px * var(--scale)); min-height:1.5em; color:var(--sub) }
-.episode-cell.is-current small { color:inherit }
-.episode-grid.is-list .episode-main { align-items:flex-start; text-align:left; padding:10px 14px }
+.episode-cell button { border:0; background:none; color:inherit; min-width:0; min-height:48px; padding:6px 4px; font-size:calc(14px * var(--scale)); line-height:1.5 }
+.episode-cell .episode-main { display:flex; align-items:center; justify-content:center; gap:4px; overflow-wrap:anywhere }
+.episode-cell .episode-more { display:grid; place-items:center; padding:0; width:48px; color:var(--sub) }
+.episode-cell.is-current .episode-more { color:inherit }
+.episode-main .episode-marker { width:12px; height:12px }
+.episode-grid.is-list .episode-main { justify-content:flex-start; text-align:left; padding:8px 12px }
+.episode-grid.is-list .episode-main strong { min-width:0 }
 .episode-main strong { font-weight:550 }
 .episode-panel { position:fixed; margin:0; padding:0; border:0; border-radius:24px 24px 0 0; background:var(--bg); color:var(--fg); overflow:hidden; max-width:none; max-height:none; box-shadow:0 12px 60px #0006; font:14px Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif }
 .episode-panel[open] { display:flex; flex-direction:column }
@@ -111,7 +115,7 @@
     <div class="sidebar-footer">产品 UI 重设计 · 2026.12<br>独立 HTML 交互原型<br>所有影片、海报和设备均为演示。<br>不连接片源，不读取用户数据。<br><a href="README.md">查看实施交接文档</a></div>
   </aside>
   <main class="review">
-    <header class="review-head"><div><h1>银幕灰 × 放映橙</h1><p>让内容成为主角，让观看顺理成章。</p></div><span class="version">DESIGN DRAFT · V1.3</span></header>
+    <header class="review-head"><div><h1>银幕灰 × 放映橙</h1><p>让内容成为主角，让观看顺理成章。</p></div><span class="version">DESIGN DRAFT · V1.3 · COMPACT</span></header>
     <div class="review-body">
       <section class="stage" aria-label="产品交互预览">
         <div class="stage-tag" id="stage-tag">01 / 首页 · NIGHT · 412</div>
@@ -256,17 +260,18 @@ function detail() {
   const start=Math.max(0,Math.min(episodes.length-capacity,anchor-Math.floor(capacity/2)+1));
   const preview=episodes.slice(start,start+capacity);
   const normal=`
-  <div class="hero">${poster(m)}<div class="hero-copy"><h1>${m.name}</h1><div class="sub">${m.year} · ${m.area}<br>${m.tag}${episodes.length?` · ${episodes.length===1?'正片':`${episodes.length} 集可播放`}`:''}</div><button class="primary hero-play" data-action="detail-play" ${playable?'':'disabled'}>${icon('play')}<span class="play-copy"><span>${playLabel}</span><small>${resume?time(saved.position):saved?.completed&&target===saved.episode?'已看完':'从头播放'}</small></span></button></div></div>
+   <div class="hero">${poster(m)}<div class="hero-copy"><div class="hero-heading"><h1>${m.name}</h1><div class="sub">${m.year} · ${m.area}<br>${m.tag}${episodes.length?` · ${episodes.length===1?'正片':`共 ${episodes.length} 集`}`:''}</div></div><button class="primary hero-play" data-action="detail-play" ${playable?'':'disabled'}><span class="play-disc">${icon('play')}</span><span class="play-copy"><span>${playLabel}</span><small ${resume||saved?.completed&&target===saved.episode?'':'class="is-placeholder" aria-hidden="true"'}>${resume?time(saved.position):saved?.completed&&target===saved.episode?'已看完':'00:00'}</small></span></button></div></div>
   <div class="synopsis-preview"><p>${m.content}</p><button class="text-btn" data-action="synopsis" aria-label="展开${m.name}剧情简介">展开</button></div>
   <div class="section-head"><div class="episode-title"><h2>${episodes.length===1?'播放列表':'选集'}</h2>${episodes.length?`<span class="sub">${episodes.length===1?'正片':`${episodes.length} 集`}</span>`:''}</div>${episodes.length>capacity?`<button class="text-btn" data-action="all-episodes" aria-haspopup="dialog">全部 ${episodes.length} 集 ${icon('arrow')}</button>`:''}</div>
-  ${playable?`${episodes.length>capacity?`<p class="episode-preview-context">${saved?'续看位置附近':'从首集开始'} · ${episodeLabel(preview[0])}–${episodeLabel(preview.at(-1))}</p>`:''}${episodeGrid(preview,columns)}<p class="episode-hint">点剧集直接播放 · 更多可下载、投屏</p>`:'<div class="notice">暂无可用片源。稍后重试，或从下载管理查看已下载内容。</div>'}`;
+  ${playable?`${episodeStatus()||episodes.length>capacity?`<p class="episode-preview-context">${episodeStatus()||'从首集开始'}${episodes.length>capacity?` · 显示 ${preview[0]}–${preview.at(-1)}`:''}</p>`:''}${episodeGrid(preview,columns)}<p class="episode-hint">点剧集直接播放 · 更多可下载、投屏</p>`:'<div class="notice">暂无可用片源。稍后重试，或从下载管理查看已下载内容。</div>'}`;
  return header('影片详情',`<button class="icon-btn" data-action="favorite" aria-label="${filled?'取消收藏':'收藏'}${m.name}" aria-pressed="${filled}">${icon('heart')}</button>`)+`<section class="app-scroll detail-scroll">${sceneContent(normal,'还没有保存这部影片的详情','联网后加载详情；已下载的剧集可从下载管理播放。')}</section>${state.cast?castMini():''}`;
 }
 function matchingHistory(){const saved=state.history.includes(state.movie)?state.resumeRecords[state.movie]:null;return saved?.source===state.source&&currentEpisodes().includes(saved.episode)?saved:null}
 function detailTarget(){const episodes=currentEpisodes(),saved=matchingHistory();if(!saved)return episodes[0];const index=episodes.indexOf(saved.episode);return saved.completed?(episodes[index+1]??saved.episode):saved.episode}
 function episodeTitle(id){return state.episodeTitles[state.movie]?.[id]||episodeLabel(id)}
 function episodeColumns(width=phone.clientWidth-40){if(episodeCount()===1||state.episodeTitles[state.movie])return 1;return Math.max(1,Math.min(3,Math.floor((width+8)/(state.fontScale>=1.8?156:104))))}
-function episodeGrid(ids,columns){const saved=matchingHistory(),current=state.page==='player'?state.episode:detailTarget();return `<div class="episode-grid ${episodeCount()===1||state.episodeTitles[state.movie]?'is-list':''}" style="--episode-columns:${columns}" role="group" aria-label="播放剧集">${ids.map(id=>{const mark=state.page==='player'&&id===state.episode?'正在播放':saved?.episode===id?(saved.completed?'已看完':'上次观看'):'';return `<div class="episode-cell ${current===id?'is-current':''}"><button class="episode-main" data-play-episode="${id}" aria-label="播放${esc(episodeTitle(id))}${mark?'，'+mark:''}" ${current===id?'aria-current="true"':''}><strong>${state.episodeTitles[state.movie]||episodeCount()===1?esc(episodeTitle(id)):String(id).padStart(2,'0')}</strong><small ${mark?'':'aria-hidden="true"'}>${mark||'&nbsp;'}</small></button><button class="episode-more" data-episode-more="${id}" aria-label="${esc(episodeTitle(id))}更多操作" aria-haspopup="dialog">${icon('more')}</button></div>`}).join('')}</div>`}
+function episodeStatus(){if(state.page==='player')return `正在播放 · ${esc(episodeTitle(state.episode))}`;const saved=matchingHistory();return saved?`上次观看 · ${esc(episodeTitle(saved.episode))}${saved.completed?' · 已看完':''}`:''}
+function episodeGrid(ids,columns){const saved=matchingHistory(),current=state.page==='player'?state.episode:detailTarget();return `<div class="episode-grid ${episodeCount()===1||state.episodeTitles[state.movie]?'is-list':''}" style="--episode-columns:${columns}" role="group" aria-label="播放剧集">${ids.map(id=>{const mark=state.page==='player'&&id===state.episode?'正在播放':saved?.episode===id?(saved.completed?'已看完':'上次观看'):'';const marker=current===id||mark?icon(state.page==='player'&&id===state.episode?'play':saved?.episode===id?(saved.completed?'check':'history'):'play').replace('<svg ','<svg class="episode-marker" '):'';return `<div class="episode-cell ${current===id?'is-current':''}"><button class="episode-main" data-play-episode="${id}" aria-label="播放${esc(episodeTitle(id))}${mark?'，'+mark:''}" ${current===id?'aria-current="true"':''}>${marker}<strong>${state.episodeTitles[state.movie]||episodeCount()===1?esc(episodeTitle(id)):String(id).padStart(2,'0')}</strong></button><button class="episode-more" data-episode-more="${id}" aria-label="${esc(episodeTitle(id))}更多操作" aria-haspopup="dialog">${icon('more')}</button></div>`}).join('')}</div>`}
 const episodePanel=document.getElementById('episode-panel');
 let panelReturn=null,panelContext=null,menuTarget=null;
 function panelAnchor(){return state.page==='player'?state.episode:detailTarget()}
@@ -274,7 +279,7 @@ function panelKey(){return `${state.page}:${state.movie}:${state.source}`}
 function rangeSize(){const count=episodeCount();return count<=24?Math.max(count,1):count<=100?20:count<=500?50:100}
 function positionEpisodePanel(){const frame=phone.getBoundingClientRect(),side=state.page==='player',width=Math.min(side?390:phone.clientWidth,innerWidth-16),height=Math.min(side?phone.clientHeight:phone.clientHeight*.92,innerHeight-24);episodePanel.classList.toggle('side-panel',side);Object.assign(episodePanel.style,{left:Math.max(8,Math.min(innerWidth-width-8,side?frame.right-width-7:frame.left+7))+'px',top:Math.max(12,Math.min(innerHeight-height-12,frame.bottom-height-7))+'px',width:width+'px',height:height+'px'});for(const key of ['--bg','--fg','--sub','--low','--container','--border','--primary','--on-primary','--selected','--on-selected'])episodePanel.style.setProperty(key,getComputedStyle(phone).getPropertyValue(key));episodePanel.style.setProperty('--scale',state.fontScale)}
 function saveEpisodeBrowse(){const browse=state.episodeBrowse[panelContext];if(!browse)return;const scroll=episodePanel.querySelector('.episode-panel-scroll');if(scroll)browse.scroll=scroll.scrollTop}
-function paintEpisodePanel(target=null){const episodes=currentEpisodes(),browse=state.episodeBrowse[panelContext],size=rangeSize(),start=browse.range*size,items=episodes.slice(start,start+size);episodePanel.innerHTML=`<header class="episode-panel-head"><h2 id="episode-panel-title">全部选集 · ${episodes.length}集<small>${esc(movies[state.movie].name)}</small></h2><button class="icon-btn" data-panel-close aria-label="关闭全部选集">${icon('close')}</button></header><div class="episode-panel-scroll"><div class="episode-navigation"><div class="episode-jumps"><button data-jump="first">首集</button><button data-jump="anchor">${state.page==='player'?'回到当前':'回到续看'}</button><button data-jump="last">末集</button></div>${episodes.length>24?`<div class="episode-ranges" aria-label="剧集区间">${Array.from({length:Math.ceil(episodes.length/size)},(_,i)=>`<button data-range="${i}" aria-pressed="${browse.range===i}">${i*size+1}–${Math.min(episodes.length,(i+1)*size)}</button>`).join('')}</div>`:''}</div>${episodeGrid(items,episodeColumns(episodePanel.clientWidth-32))}</div>`;const scroll=episodePanel.querySelector('.episode-panel-scroll');scroll.scrollTop=browse.scroll||0;if(target!==null){const cell=episodePanel.querySelector(`[data-play-episode="${target}"]`);if(cell){const r=cell.getBoundingClientRect(),view=scroll.getBoundingClientRect();scroll.scrollTop+=r.top-view.top-Math.max(0,(view.height-r.height)/2)}}const ranges=episodePanel.querySelector('.episode-ranges'),selected=ranges?.querySelector('[aria-pressed=true]');if(selected)ranges.scrollLeft=selected.offsetLeft-ranges.offsetLeft-20;saveEpisodeBrowse()}
+function paintEpisodePanel(target=null){const episodes=currentEpisodes(),browse=state.episodeBrowse[panelContext],size=rangeSize(),start=browse.range*size,items=episodes.slice(start,start+size);episodePanel.innerHTML=`<header class="episode-panel-head"><h2 id="episode-panel-title">全部选集 · ${episodes.length}集<small>${esc(movies[state.movie].name)}</small></h2><button class="icon-btn" data-panel-close aria-label="关闭全部选集">${icon('close')}</button></header><div class="episode-panel-scroll">${episodeStatus()?`<p class="episode-preview-context">${episodeStatus()}</p>`:''}<div class="episode-navigation"><div class="episode-jumps"><button data-jump="first">首集</button><button data-jump="anchor">${state.page==='player'?'回到当前':'回到续看'}</button><button data-jump="last">末集</button></div>${episodes.length>24?`<div class="episode-ranges" aria-label="剧集区间">${Array.from({length:Math.ceil(episodes.length/size)},(_,i)=>`<button data-range="${i}" aria-pressed="${browse.range===i}">${i*size+1}–${Math.min(episodes.length,(i+1)*size)}</button>`).join('')}</div>`:''}</div>${episodeGrid(items,episodeColumns(episodePanel.clientWidth-32))}</div>`;const scroll=episodePanel.querySelector('.episode-panel-scroll');scroll.scrollTop=browse.scroll||0;if(target!==null){const cell=episodePanel.querySelector(`[data-play-episode="${target}"]`);if(cell){const r=cell.getBoundingClientRect(),view=scroll.getBoundingClientRect();scroll.scrollTop+=r.top-view.top-Math.max(0,(view.height-r.height)/2)}}const ranges=episodePanel.querySelector('.episode-ranges'),selected=ranges?.querySelector('[aria-pressed=true]');if(selected)ranges.scrollLeft=selected.offsetLeft-ranges.offsetLeft-20;saveEpisodeBrowse()}
 function openEpisodePanel(trigger=document.activeElement){if(!episodeCount())return;panelReturn=trigger;panelContext=panelKey();const anchor=panelAnchor();let browse=state.episodeBrowse[panelContext];const fresh=!browse||browse.anchor!==anchor;if(fresh)browse=state.episodeBrowse[panelContext]={anchor,range:Math.floor(Math.max(0,currentEpisodes().indexOf(anchor))/rangeSize()),scroll:0};positionEpisodePanel();if(!episodePanel.open)episodePanel.showModal();paintEpisodePanel(fresh?anchor:null);episodePanel.querySelector('[data-panel-close]').focus({preventScroll:true})}
 function closeEpisodePanel(){saveEpisodeBrowse();episodePanel.close();const target=panelReturn?.isConnected?panelReturn:app.querySelector(state.page==='player'?'[data-action="player-episodes"]':'[data-action="all-episodes"]');target?.focus({preventScroll:true})}
 function jumpEpisode(target){saveEpisodeBrowse();const browse=state.episodeBrowse[panelContext];browse.range=Math.floor(Math.max(0,currentEpisodes().indexOf(target))/rangeSize());browse.scroll=0;paintEpisodePanel(target);episodePanel.querySelector(`[data-play-episode="${target}"]`)?.focus({preventScroll:true})}

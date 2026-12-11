@@ -12,7 +12,12 @@
   const reset = () => {
     if (modal.open) closeModal();
     if (document.getElementById('episode-panel')?.open) closeEpisodePanel();
-    Object.assign(state, structuredClone(initial), {scene:'normal', page:'home', trail:[], settings:false});
+    Object.assign(state, structuredClone(initial), {
+      scene:'normal', page:'home', trail:[], settings:false,
+      movie:0,source:0,episode:50,width:412,fontScale:1,
+      history:[0,2],cast:false,castPlaying:false,castMedia:null,episodeBrowse:{},
+      resumeRecords:{0:{source:0,episode:50,position:925,completed:false},2:{source:0,episode:3,position:925,completed:false}}
+    });
     render();
   };
   const test = (name, run) => {
@@ -118,11 +123,53 @@
     assert(Math.abs(y-app.querySelector('.synopsis-preview').getBoundingClientRect().top)<1,'历史导致下方布局跳动');
     assert(!app.querySelector('.hero-progress'),'仍有独立进度行');
   });
+  test('信息区播放入口轻量单行，长片名与大字体完整可读', () => {
+    go('detail',0);
+    const button=app.querySelector('.hero-play');
+    assert(button.getBoundingClientRect().height<=52,'信息区仍是高大色块按钮');
+    const label=button.querySelector('.play-copy>span').getBoundingClientRect();
+    const progress=button.querySelector('.play-copy>small').getBoundingClientRect();
+    assert(Math.abs(label.top-progress.top)<6,'续播时间仍独占第二行');
+    state.history=[];render();
+    assert(!app.querySelector('.hero-play').textContent.includes('从头播放'),'仍重复标注从头播放');
+    const original=movies[0].name;
+    try {
+      movies[0].name='一部需要完整显示的很长很长的电影名称';
+      state.width=360;state.fontScale=2;render();
+      const title=app.querySelector('.hero-copy h1');
+      assert(title.textContent===movies[0].name&&title.scrollWidth<=title.clientWidth+1,'长标题被截断或溢出');
+      const action=app.querySelector('.hero-play');
+      assert(action.scrollWidth<=action.clientWidth+1,'大字体播放入口溢出');
+    } finally {movies[0].name=original}
+  });
   test('100集详情围绕50集，最多三行', () => {
     Object.assign(state,{width:412,fontScale:1});go('detail',0);
     const ids=[...app.querySelectorAll('[data-play-episode]')].map(b=>Number(b.dataset.playEpisode));
     assert(ids.join(',')==='47,48,49,50,51,52,53,54,55','没有展示47–55：'+ids);
     assert(app.querySelector('[data-action="all-episodes"]'),'缺少全部选集');
+  });
+  test('紧凑数字选集单行同高，更多仍是独立48px命中区', () => {
+    go('detail',0);
+    for(const root of [app,document.getElementById('episode-panel')]){
+      if(root!==app)click('[data-action="all-episodes"]',app);
+      const current=root.querySelector('[data-play-episode="50"]');
+      const normal=root.querySelector('[data-play-episode="51"]');
+      const cell=current.closest('.episode-cell');
+      assert(cell.getBoundingClientRect().height<=52,'数字格仍然过高');
+      assert(current.getBoundingClientRect().height===normal.getBoundingClientRect().height,'状态标记撑高当前集');
+      assert(!cell.querySelector('small'),'仍为状态预留第二行');
+      const more=cell.querySelector('[data-episode-more]'),a=current.getBoundingClientRect(),b=more.getBoundingClientRect();
+      assert(a.width>=48&&a.height>=48&&b.width>=48&&b.height>=48,'紧凑布局缩小了触控区');
+      assert(a.right<=b.left,'主体与更多重叠');
+      assert(root.textContent.includes('上次观看'),'紧凑后丢失历史状态说明');
+    }
+  });
+  test('紧凑长名仍完整换行且不会撑出横向滚动', () => {
+    state.width=360;state.fontScale=2;go('detail',4);
+    const main=app.querySelector('[data-play-episode]');
+    assert(main.textContent.includes('黄昏里的来信与城市漫游特别篇'),'长标题被截断');
+    assert(main.scrollWidth<=main.clientWidth+1,'长标题横向溢出');
+    assert(getComputedStyle(main.querySelector('strong')).whiteSpace!=='nowrap','长标题被禁止换行');
   });
   test('少量全部展示，单集和长标题为信息行', () => {
     go('detail',1);
