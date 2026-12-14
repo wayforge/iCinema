@@ -40,6 +40,11 @@ class HlsPersistentCache internal constructor(
     // Insertion order is updated explicitly on consumption, never by availability/stat queries.
     private val entries = LinkedHashMap<String, CacheEntry>()
     private val protectedKeys = HashSet<String>()
+    private val playbackKeys = HashSet<String>()
+    private val playbackKeepKeys = HashSet<String>()
+    private val temporary = HlsTemporaryCache()
+    @Volatile var temporaryPlayback: Boolean = false
+        private set
     private val fileSizes = HashMap<String, Long>()
     private var automaticBytes = 0L
     @Volatile private var indexedBytes = 0L
@@ -104,7 +109,8 @@ class HlsPersistentCache internal constructor(
 
     fun cachedResource(url: String, contentType: String? = null): CachedResource? {
         val key = hash(url)
-        ensureInitialized()
+        temporary.get(key)?.let { return CachedResource(dataFile(key), contentType ?: it.contentType, it.length, it) }
+        try { ensureInitialized() } catch (_: IOException) { return null }
         return withKeyLock(key) {
             consumeResource(key, url, contentType)
         }
@@ -123,9 +129,36 @@ class HlsPersistentCache internal constructor(
     /** Availability only: does not wait for a network/resource lock or refresh LRU/mtime. */
     fun isCached(url: String): Boolean {
         val key = hash(url)
-        ensureInitialized()
+        if (temporary.get(key) != null) return true
+        try { ensureInitialized() } catch (_: IOException) { return false }
         return synchronized(stateLock) { validEntryLocked(key) != null }
     }
+
+    fun isPersisted(url: String): Boolean {
+        ensureInitialized()
+        return synchronized(stateLock) { validEntryLocked(hash(url)) != null }
+    }
+
+    internal fun retainPlaybackResources(all: Collection<String>, keep: Collection<String>, checkCancelled: () -> Unit = {}) {
+        val allKeys = all.flatMapTo(HashSet()) { checkCancelled(); listOf(hash(it), onlineManifestKey(it)) }
+        val keepKeys = keep.flatMapTo(HashSet()) { checkCancelled(); listOf(hash(it), onlineManifestKey(it)) }
+        checkCancelled()
+        val retained = synchronized(stateLock) {
+            playbackKeys.clear(); playbackKeys.addAll(allKeys)
+            playbackKeepKeys.clear(); playbackKeepKeys.addAll(keepKeys)
+            keepKeys + activeKeys.keys
+        }
+        temporary.retain(retained)
+    }
+
+    internal fun endTemporaryPlayback() {
+        temporary.clear()
+        temporaryPlayback = false
+        synchronized(stateLock) { playbackKeys.clear(); playbackKeepKeys.clear() }
+    }
+
+    internal fun canReceiveTemporary(): Boolean = temporary.canReceive()
+    internal fun temporaryReleaseVersion(): Long = temporary.releaseVersion()
 
     /** Drop cached bytes, keeping metadata and persistent download protection. */
     fun removeData(url: String) {
@@ -143,15 +176,24 @@ class HlsPersistentCache internal constructor(
 
     fun cachedText(url: String): String? = withResourceLock(url) {
         val resource = cachedResource(url) ?: return@withResourceLock null
-        runCatching { resource.file.readText(Charsets.UTF_8) }.getOrNull()
+        runCatching { resource.openStream().bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrNull()
+    }
+
+    /** Offline downloads must use the manifest that survives process/session exit. */
+    fun persistedText(url: String): String? = withResourceLock(url) {
+        ensureInitialized()
+        val resource = consumeResource(hash(url), url) ?: return@withResourceLock null
+        resource.openStream().bufferedReader(Charsets.UTF_8).use { it.readText() }
     }
 
     internal fun cachedPlaybackManifest(url: String, offline: Boolean): String? {
         if (!offline) {
-            ensureInitialized()
             val key = onlineManifestKey(url)
             withKeyLock(key, lockKey = hash(url)) {
-                runCatching { consumeResource(key, url)?.file?.readText(Charsets.UTF_8) }.getOrNull()
+                runCatching {
+                    (temporary.get(key)?.openStream() ?: consumeResource(key, url)?.openStream())
+                        ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                }.getOrNull()
             }?.let { return it }
         }
         return cachedText(url)
@@ -160,7 +202,6 @@ class HlsPersistentCache internal constructor(
     /** Renewed CDN addresses must not replace the manifest of an existing download. */
     internal fun writePlaybackManifest(url: String, contentType: String, text: String, refresh: Boolean,
                                        expectedGeneration: Long? = null) = withResourceLock(url) {
-        ensureInitialized()
         val original = hash(url)
         val renewed = onlineManifestKey(url)
         val key = synchronized(stateLock) {
@@ -168,14 +209,39 @@ class HlsPersistentCache internal constructor(
                 (refresh || validEntryLocked(renewed) != null)) renewed else original
         }
         withKeyLock(key, lockKey = original) {
-            writeLocked(key, contentType, expectedGeneration) { it.write(text.toByteArray(Charsets.UTF_8)) }
+            try {
+                ensureInitialized()
+                writeLocked(key, contentType, expectedGeneration) { it.write(text.toByteArray(Charsets.UTF_8)) }
+            } catch (error: IOException) {
+                if (expectedGeneration != null) checkEpoch(expectedGeneration)
+                val bytes = text.toByteArray(Charsets.UTF_8)
+                temporary.receive(key, bytes.inputStream(), contentType, bytes.size.toLong()) {
+                    if (expectedGeneration != null) checkEpoch(expectedGeneration)
+                }
+                temporaryPlayback = true
+            }
+            Unit
         }
     }
 
     private fun onlineManifestKey(url: String): String = hash("online-hls-manifest:$url")
 
+    /** Read committed identity only. Never wait behind a downloader or compute a legacy hash. */
+    internal fun committedFingerprint(url: String): HlsContentFingerprint? {
+        val key = hash(url)
+        temporary.get(key)?.let { return HlsContentFingerprint(it.sha256, it.length) }
+        if (!initialized) return null
+        return synchronized(stateLock) {
+            val entry = validEntryLocked(key) ?: return@synchronized null
+            val sha = entry.meta.sha256?.takeIf { it.isNotBlank() } ?: return@synchronized null
+            if (entry.meta.length != entry.length) return@synchronized null
+            HlsContentFingerprint(sha, entry.length)
+        }
+    }
+
     fun contentFingerprint(url: String): HlsContentFingerprint? {
         val key = hash(url)
+        temporary.get(key)?.let { return HlsContentFingerprint(it.sha256, it.length) }
         ensureInitialized()
         return withKeyLock(key) {
             val snapshot = synchronized(stateLock) {
@@ -260,6 +326,43 @@ class HlsPersistentCache internal constructor(
         expectedGeneration: Long? = null
     ): CachedResource = writeFromStream(url, contentType, input, devNullOutput, expectedLength, expectedGeneration)
 
+    /** A disk failure is retried with a new complete response; never serve a partial tee. */
+    internal fun receivePlayback(url: String, contentType: String?, input: InputStream,
+                                 expectedLength: Long?, expectedGeneration: Long,
+                                 inMemory: Boolean, checkActive: () -> Unit): CachedResource = withResourceLock(url) {
+        checkActive()
+        checkEpoch(expectedGeneration)
+        val type = contentType ?: guessContentType(url)
+        if (inMemory) {
+            val value = temporary.receive(hash(url), input, type, expectedLength) {
+                checkActive(); checkEpoch(expectedGeneration)
+            }
+            temporaryPlayback = true
+            return@withResourceLock CachedResource(dataFile(hash(url)), type, value.length, value)
+        }
+        fun <T> disk(block: () -> T): T = try { block() } catch (error: IOException) {
+            checkActive(); checkEpoch(expectedGeneration)
+            throw HlsCacheWriteException(error)
+        }
+        val pending = disk { beginWrite(hash(url), expectedLength, expectedGeneration) }
+        try {
+            val buffer = ByteArray(64 * 1024)
+            var length = 0L
+            while (true) {
+                checkActive()
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (read == 0) continue
+                disk { pending.write(buffer, 0, read) }
+                length += read
+            }
+            if (expectedLength != null && expectedLength >= 0 && length != expectedLength) {
+                throw IOException("Incomplete upstream HLS resource")
+            }
+            disk { pending.finish(type) }
+        } finally { pending.abort() }
+    }
+
     /**
      * Playback tee. Only cache IO failures are swallowed; each network chunk is output once.
      * A failed cache write is abandoned, while input/client failures always escape.
@@ -324,6 +427,8 @@ class HlsPersistentCache internal constructor(
         synchronized(stateLock) {
             epoch.incrementAndGet()
             entries.clear()
+            temporary.clear()
+            temporaryPlayback = false
             protectedKeys.clear()
             automaticBytes = 0L
             fileSizes.clear()
@@ -401,9 +506,9 @@ class HlsPersistentCache internal constructor(
             synchronized(stateLock) {
                 checkEpoch(startEpoch)
                 checkBudgetLocked(key, length + len)
+                checkDiskSpace(len.toLong())
+                fileOutput.write(bytes, off, len)
             }
-            checkDiskSpace(len.toLong())
-            fileOutput.write(bytes, off, len)
             digest.update(bytes, off, len)
             length += len
         }
@@ -467,8 +572,29 @@ class HlsPersistentCache internal constructor(
     }
 
     private fun checkDiskSpace(additionalBytes: Long) {
-        val available = freeBytes()
-        if (available < reserveBytes || additionalBytes > available - reserveBytes) {
+        synchronized(stateLock) {
+            fun enough(): Boolean {
+                val available = freeBytes()
+                return available >= reserveBytes && additionalBytes <= available - reserveBytes
+            }
+            if (enough()) return
+            // First reclaim other videos, then unneeded portions of the current video.
+            for (currentVideo in listOf(false, true)) {
+                val iterator = entries.iterator()
+                while (!enough() && iterator.hasNext()) {
+                    val (key, entry) = iterator.next()
+                    if ((key in playbackKeys) != currentVideo || key in protectedKeys ||
+                        key in activeKeys || key in playbackKeepKeys) continue
+                    val data = dataFile(key)
+                    if (data.exists() && !data.delete()) continue
+                    automaticBytes -= entry.length
+                    iterator.remove()
+                    accountFileLocked(data)
+                    val meta = metaFile(key)
+                    meta.delete(); accountFileLocked(meta)
+                }
+                if (enough()) return
+            }
             throw IOException("Insufficient disk space for HLS cache reserve")
         }
     }
@@ -633,7 +759,23 @@ class HlsPersistentCache internal constructor(
         return String(chars)
     }
 
-    data class CachedResource(val file: File, val contentType: String, val length: Long)
+    class CachedResource internal constructor(val file: File, val contentType: String, val length: Long,
+                                                  private val memory: HlsTemporaryCache.Resource? = null) {
+        fun openStream(offset: Long = 0L): InputStream {
+            val input = memory?.openStream() ?: file.inputStream()
+            try {
+                var remaining = offset
+                while (remaining > 0) {
+                    val skipped = input.skip(remaining)
+                    if (skipped <= 0) {
+                        if (input.read() < 0) throw IOException("Incomplete cached HLS resource")
+                        remaining--
+                    } else remaining -= skipped
+                }
+                return input
+            } catch (error: Exception) { input.close(); throw error }
+        }
+    }
 
     private data class CacheEntry(val length: Long, val meta: CacheMeta)
     private data class CacheMeta(val contentType: String? = null, val sha256: String? = null, val length: Long? = null)

@@ -3,11 +3,9 @@ package com.icinema.pages.player.core.hls
 import com.icinema.data.network.NetworkStatus
 
 import android.util.Log
-import java.io.FileInputStream
 import java.io.FilterOutputStream
 import java.io.InputStream
 import java.io.OutputStream
-import java.io.RandomAccessFile
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
@@ -323,13 +321,14 @@ class HlsDeliveryProxy @Inject constructor(
         // Fast path: snapshot + rewrite + respond. Never hash/classify on this thread —
         // that starved Dispatchers.IO and delayed ExoPlayer's next m3u8/TS requests.
         val offline = playback?.offline == true || playback?.downloadOnly == true || !network.online.value
-        val savedVariant = if (offline) {
+        val pinVariant = offline || playback?.timeline?.inspectionEnabled == true
+        val savedVariant = if (pinVariant) {
             val selected = playback?.timeline?.selectedChildren?.get(originUrl)
             manifestRewriter.variants(originUrl, playlist).firstOrNull { it.url == selected }
                 ?: ingestEngine.cachedVariant(originUrl, playlist)
         } else null
         val savedAudio = savedVariant?.let { manifestRewriter.audioRendition(originUrl, playlist, it.audioGroup) }
-        val isMaster = offline && manifestRewriter.variants(originUrl, playlist).isNotEmpty()
+        val isMaster = pinVariant && manifestRewriter.variants(originUrl, playlist).isNotEmpty()
         ingestEngine.recordManifestSnapshot(originUrl, playlist, preferredChild = savedVariant?.url,
             expectedGeneration = generation)
         val target = request.target
@@ -341,7 +340,8 @@ class HlsDeliveryProxy @Inject constructor(
             playlist = playlist,
             knownAdResourceUrls = adUrls,
             includeManifest = { url ->
-                !offline || if (isMaster) url == savedVariant?.url || url == savedAudio else cache.isCached(url)
+                if (isMaster) url == savedVariant?.url || url == savedAudio
+                else !offline || cache.isCached(url)
             }
         ) { url, type ->
             proxyUrl(
@@ -380,6 +380,27 @@ class HlsDeliveryProxy @Inject constructor(
         val cacheGeneration = cache.generation
         val parentPlaylist = request.query["p"]
         val range = request.headers["range"]?.let(::parseRangeHeader)
+        val inspectedSegment = playback?.timeline?.takeIf { request.target == HlsProxyTarget.Loopback && it.inspectionEnabled }
+            ?.segments?.indexOfFirst { it.url == originUrl } ?: -1
+        if (inspectedSegment >= 0 && !cache.isCached(originUrl)) {
+            // Media3 can prefetch past its presentation boundary. It must not bypass the
+            // inspector and request later content upstream before preceding ad resources.
+            val waitStarted = android.os.SystemClock.elapsedRealtime()
+            val deadline = waitStarted + 45_000L
+            Log.i(TAG, "waitInspection segment=$inspectedSegment generation=${playback?.generation}")
+            while (!cache.isCached(originUrl) && network.online.value && playback?.downloadOnly != true &&
+                playback?.generation == ingestEngine.currentGeneration() &&
+                android.os.SystemClock.elapsedRealtime() < deadline) {
+                Thread.sleep(50L)
+            }
+            Log.i(TAG, "waitInspection ended segment=$inspectedSegment " +
+                "waitMs=${android.os.SystemClock.elapsedRealtime() - waitStarted} cached=${cache.isCached(originUrl)}")
+            if (!cache.isCached(originUrl)) {
+                writeTextResponse(output, 503, "text/plain", "Playback resource not ready", request.method == "HEAD",
+                    failure = HlsProxyFailure.OFFLINE_MISS.takeIf { !network.online.value || playback?.downloadOnly == true })
+                return
+            }
+        }
         cache.withResourceLock(originUrl) {
             val cached = cache.cachedResource(originUrl)
             if (cached != null) {
@@ -495,12 +516,13 @@ class HlsDeliveryProxy @Inject constructor(
         )
         if (headersOnly) return
 
-        if (resolvedRange == null) {
-            FileInputStream(resource.file).use { input -> input.copyTo(output) }
-        } else {
-            RandomAccessFile(resource.file, "r").use { file ->
-                file.seek(resolvedRange.start)
-                copyRange(file, output, resolvedRange.length)
+        resource.openStream(resolvedRange?.start ?: 0L).use { input ->
+            var remaining = contentLength
+            val buffer = ByteArray(64 * 1024)
+            while (remaining > 0) {
+                val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                if (read < 0) throw java.io.IOException("Incomplete cached HLS resource")
+                if (read > 0) { output.write(buffer, 0, read); remaining -= read }
             }
         }
         output.flush()
@@ -600,17 +622,6 @@ class HlsDeliveryProxy @Inject constructor(
         val start = range.substringBefore('-', missingDelimiterValue = "").toLongOrNull() ?: return null
         val end = range.substringAfter('-', missingDelimiterValue = "").toLongOrNull()
         return ByteRange(start, end)
-    }
-
-    private fun copyRange(file: RandomAccessFile, output: OutputStream, length: Long) {
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        var remaining = length
-        while (remaining > 0L) {
-            val read = file.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-            if (read <= 0) return
-            output.write(buffer, 0, read)
-            remaining -= read
-        }
     }
 
     private fun reasonPhrase(statusCode: Int): String {

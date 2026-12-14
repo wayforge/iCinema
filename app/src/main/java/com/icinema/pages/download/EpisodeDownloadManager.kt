@@ -6,7 +6,6 @@ import com.icinema.data.local.entity.DownloadTaskEntity
 import com.icinema.data.network.NetworkStatus
 import com.icinema.domain.model.DownloadTask
 import com.icinema.pages.player.core.PlaybackCacheManager
-import com.icinema.pages.player.core.hls.HlsAdRuleStore
 import com.icinema.pages.player.core.hls.HlsManifestRewriter
 import com.icinema.pages.player.core.hls.HlsPersistentCache
 import com.icinema.pages.player.core.hls.HlsProxyFailure
@@ -39,6 +38,7 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import com.icinema.pages.player.core.ad.AdRecognitionService
 
 /**
  * Background episode downloader: full HLS tree into [HlsPersistentCache].
@@ -50,9 +50,9 @@ class EpisodeDownloadManager @Inject constructor(
     private val cache: HlsPersistentCache,
     private val cacheManager: PlaybackCacheManager,
     private val rewriter: HlsManifestRewriter,
-    private val adRuleStore: HlsAdRuleStore,
     private val dao: DownloadTaskDao,
-    private val network: NetworkStatus
+    private val network: NetworkStatus,
+    private val recognition: AdRecognitionService
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val commandMutex = Mutex()
@@ -281,13 +281,6 @@ class EpisodeDownloadManager @Inject constructor(
         var adDetected = 0
         var contentCached = 0
 
-        val mediaUrls = plan.resources.filter { it.isMedia }.map { it.url }
-        val urlAds = if (plan.mediaPlaylistUrl != null && mediaUrls.isNotEmpty()) {
-            adRuleStore.matchingAdUrls(plan.mediaPlaylistUrl, mediaUrls, recordHits = false)
-                .mapTo(hashSetOf()) { normalize(it) }
-        } else {
-            emptySet()
-        }
         // Protect the whole discovered tree before fetching any of its media/key/map bytes.
         attempt.ensureActive()
         cache.protect(plan.playlistUrls + plan.resources.map { it.url })
@@ -297,12 +290,12 @@ class EpisodeDownloadManager @Inject constructor(
                 attempt.ensureActive()
                 // Keep referenced bytes: a rule can be disabled, and a playing session
                 // may already have received the original manifest.
-                if (!cache.isCached(item.url)) downloadOne(item.url, attempt)
+                if (!cache.isPersisted(item.url)) downloadOne(item.url, attempt)
                 attempt.ensureActive()
-                item.isMedia && (normalize(item.url) in urlAds || classifyMedia(
+                item.isMedia && classifyMedia(
                     playlistUrl = item.playlistUrl ?: plan.mediaPlaylistUrl ?: entity.sourceUrl,
                     segmentUrl = item.url
-                ))
+                )
             }
             attempt.ensureActive()
             processed += 1
@@ -352,14 +345,7 @@ class EpisodeDownloadManager @Inject constructor(
         segmentUrl: String
     ): Boolean {
         if (!isMediaSegmentUrl(segmentUrl)) return false
-        val fingerprint = cache.contentFingerprint(segmentUrl)
-        val matched = adRuleStore.matchingAdRules(
-            playlistUrl = playlistUrl,
-            segmentUrl = segmentUrl,
-            contentFingerprint = fingerprint,
-            recordHits = false
-        )
-        return matched.isNotEmpty()
+        return recognition.inspect(playlistUrl, segmentUrl) == AdRecognitionService.Decision.Ad
     }
 
     private data class ResourceItem(
@@ -431,7 +417,9 @@ class EpisodeDownloadManager @Inject constructor(
 
     private fun downloadPlaylistText(url: String, attempt: ActiveDownload, refresh: Boolean): String = cache.withResourceLock(url, checkCancelled = attempt::ensureActive) {
         attempt.ensureActive()
-        if (!refresh) cache.cachedText(url)?.takeIf(::isReusableHlsPlaylist)?.let { return@withResourceLock it }
+        if (!refresh && cache.isPersisted(url)) {
+            cache.persistedText(url)?.takeIf(::isReusableHlsPlaylist)?.let { return@withResourceLock it }
+        }
         val request = Request.Builder().url(url).apply {
             if (refresh) header("Cache-Control", "no-cache")
         }.build()

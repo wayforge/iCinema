@@ -5,12 +5,13 @@ import kotlin.math.roundToLong
 /** A VOD timeline shared by the published playlist and the player that reads it. */
 class HlsPlaybackTimeline internal constructor(
     internal val playlistUrl: String,
-    segments: List<HlsMediaSegment>,
+    internal val segments: List<HlsMediaSegment>,
     internal val cutUrls: Set<String>,
     internal val canIdentifySegments: Boolean,
     internal val selectedChildren: Map<String, String> = emptyMap(),
     internal val manifests: Map<String, String> = emptyMap(),
-    internal val markerAds: Set<String> = emptySet()
+    internal val markerAds: Set<String> = emptySet(),
+    val inspectionEnabled: Boolean = false
 ) {
     private val entries = buildList {
         var playbackSeconds = 0.0
@@ -26,6 +27,8 @@ class HlsPlaybackTimeline internal constructor(
     }
 
     /** The original playlist clock stays stable when the next session cuts different ads. */
+    val durationMs: Long get() = entries.lastOrNull()?.playbackEndMs ?: 0L
+
     internal fun toOriginalMs(positionMs: Long): Long {
         if (cutUrls.isEmpty()) return positionMs
         val entry = entries.firstOrNull { positionMs < it.playbackEndMs } ?: entries.lastOrNull() ?: return positionMs

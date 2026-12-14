@@ -1,5 +1,7 @@
 package com.icinema.pages.player.core.hls
 
+class HlsInspectionCacheMiss : java.io.IOException("目标片段尚未缓存，请联网后重试")
+
 internal object HlsProxyFailure {
     const val HEADER = "X-iCinema-Hls-Failure"
     const val EXPIRED = "upstream-url-expired"

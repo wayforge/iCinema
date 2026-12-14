@@ -9,6 +9,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player as Media3Player
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import com.icinema.cast.CastController
 import com.icinema.cast.CastMedia
@@ -27,6 +28,9 @@ import com.icinema.pages.player.core.hls.HlsAdDetectedEvent
 import com.icinema.pages.player.core.hls.HlsPlaybackGateway
 import com.icinema.pages.player.core.hls.HlsProxyFailure
 import com.icinema.pages.player.core.hls.HlsProxyTarget
+import com.icinema.pages.player.core.hls.HlsPlaybackInspection
+import com.icinema.pages.player.core.hls.HlsInspectionCacheMiss
+import com.icinema.pages.player.core.AdPlaybackController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -73,7 +77,8 @@ class PlayerViewModel @Inject constructor(
     private val hlsPlaybackGateway: HlsPlaybackGateway,
     private val castController: CastController,
     private val network: NetworkStatus,
-    private val downloadManager: EpisodeDownloadManager
+    private val downloadManager: EpisodeDownloadManager,
+    private val playbackInspection: HlsPlaybackInspection
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PlayerContract.UiState(isOffline = !network.online.value))
@@ -96,7 +101,11 @@ class PlayerViewModel @Inject constructor(
 
     val player: ExoPlayer = ExoPlayer.Builder(context)
         .setMediaSourceFactory(playbackMediaSourceFactory.createMediaSourceFactory())
+        // Disk caching alone cannot make a rewind an in-buffer seek. Retain recent
+        // compressed samples from a keyframe without changing forward loading thresholds.
+        .setLoadControl(DefaultLoadControl.Builder().setBackBuffer(30_000, true).build())
         .build()
+    private val adPlayback = AdPlaybackController(player, playbackInspection, viewModelScope)
 
     private var progressJob: Job? = null
     private var castDiscoveryJob: Job? = null
@@ -218,6 +227,13 @@ class PlayerViewModel @Inject constructor(
     init {
         player.addListener(playerListener)
         viewModelScope.launch {
+            adPlayback.state.collect { state ->
+                _uiState.update { it.copy(adPlayback = state) }
+                if (state.cacheMissing && playCompletedDownloadLocally) showIncompleteDownloadMessage()
+                publishProgress(force = true)
+            }
+        }
+        viewModelScope.launch {
             network.online.collect { online ->
                 commit(PlayerContract.Mutation.NetworkChanged(!online))
                 if (online && screenStarted && waitingForNetwork) retry()
@@ -234,6 +250,7 @@ class PlayerViewModel @Inject constructor(
                 }
                 commit(PlayerContract.Mutation.CastStateChanged(castState))
                 if (castState.isCasting) {
+                    adPlayback.detach()
                     _progress.value = PlayerContract.ProgressUi(
                         positionMs = castState.currentPositionMs,
                         durationMs = castState.durationMs.coerceAtLeast(0L),
@@ -328,11 +345,12 @@ class PlayerViewModel @Inject constructor(
             PlayerContract.UiIntent.StopCasting -> stopCasting()
             PlayerContract.UiIntent.OnLifecycleStart -> {
                 screenStarted = true
+                adPlayback.setForeground(true)
                 when {
                     _uiState.value.downloadRepair == DownloadRepair.Ready || waitingForNetwork && network.online.value -> retry()
                     resumeRepairedPlaybackOnStart -> {
                         resumeRepairedPlaybackOnStart = false
-                        player.play()
+                        if (adPlayback.enabled) adPlayback.playWhenPermitted() else player.play()
                     }
                 }
             }
@@ -342,6 +360,20 @@ class PlayerViewModel @Inject constructor(
             }
 
             PlayerContract.UiIntent.ScrubStarted -> scrubbing.set(true)
+            is PlayerContract.UiIntent.FrameCaptureAvailable -> {
+                adPlayback.captureFrame = intent.capture
+                adPlayback.surfaceTimestamp = intent.timestamp
+            }
+            PlayerContract.UiIntent.RetryAdPreparation -> {
+                val identity = activePlayback
+                val refresh = identity?.let { hlsPlaybackGateway.needsAddressRefresh(it.originUrl) } == true
+                if (network.online.value && (adPlayback.preparedOffline && !playCompletedDownloadLocally || refresh)) {
+                    val target = adPlayback.pendingTargetMs ?: captureCheckpoint()?.positionMs ?: 0L
+                    retryPosition = PlaybackStart(target, identity?.timeline?.toOriginalMs(target))
+                    refreshOnRetry = refresh
+                    retry()
+                } else adPlayback.recheck()
+            }
             PlayerContract.UiIntent.ScrubEnded -> {
                 scrubbing.set(false)
                 publishProgress(force = true)
@@ -644,6 +676,7 @@ class PlayerViewModel @Inject constructor(
 
     private fun detachLocalPlayback(saveCheckpoint: Boolean = true) {
         if (saveCheckpoint) persistCheckpoint(captureCheckpoint())
+        adPlayback.detach()
         if (!castController.state.value.isCasting) player.pause()
         activePlayback = null
         outgoingPlayback = null
@@ -667,6 +700,17 @@ class PlayerViewModel @Inject constructor(
             return
         }
 
+        if (adPlayback.toggle()) return
+        val identity = installedLocalPlayback()
+        val state = _uiState.value
+        if (identity?.timeline?.inspectionEnabled == true && state.currentEpisode != null && state.selectedSourceKey != null) {
+            val position = player.currentPosition.coerceAtLeast(0L)
+            launchPlaybackRequest { requestId ->
+                prepareEpisode(state.selectedSourceKey, state.currentEpisode, position, requestId = requestId,
+                    originalPositionMs = identity.timeline.toOriginalMs(position))
+            }
+            return
+        }
         if (player.isPlaying) {
             player.pause()
         } else {
@@ -684,7 +728,7 @@ class PlayerViewModel @Inject constructor(
         val current = if (castState.isCasting) {
             castState.currentPositionMs
         } else {
-            player.currentPosition.coerceAtLeast(0L)
+            (adPlayback.pendingTargetMs ?: player.currentPosition).coerceAtLeast(0L)
         }
         val newPosition = if (duration > 0L) {
             (current + deltaMs).coerceIn(0L, duration)
@@ -772,7 +816,21 @@ class PlayerViewModel @Inject constructor(
             return
         }
         val timeline = prepared.timeline
-        val playbackPosition = originalPositionMs?.let { timeline?.toPlaybackMs(it) ?: it } ?: seekPositionMs ?: 0L
+        val requestedPosition = originalPositionMs?.let { timeline?.toPlaybackMs(it) ?: it } ?: seekPositionMs ?: 0L
+        val playbackPosition = try {
+            adPlayback.prepare(episode.url, timeline, requestedPosition,
+                allowNetwork = !usedOfflinePreparation && !downloadOnly, playWhenReady = playWhenReady && screenStarted)
+        } catch (error: Exception) {
+            if (error is CancellationException && error !is kotlinx.coroutines.TimeoutCancellationException) throw error
+            ensurePlaybackRequest(requestId)
+            if (downloadOnly && error is HlsInspectionCacheMiss) {
+                showIncompleteDownloadMessage()
+                return
+            }
+            commit(PlayerContract.Mutation.ErrorChanged(error.message ?: "片段检查失败，请重试或切换线路"))
+            return
+        }
+        ensurePlaybackRequest(requestId)
         lastAdSnapTargetMs = null
         synchronized(pendingAdSkips) { pendingAdSkips.clear() }
 
@@ -789,9 +847,10 @@ class PlayerViewModel @Inject constructor(
             )
             activePlayback = identity.copy(timeline = timeline)
             if (playbackPosition > 0L) player.seekTo(playbackPosition)
+            adPlayback.installed()
             player.prepare()
             resumeRepairedPlaybackOnStart = resumeAfterRepair && !screenStarted
-            player.playWhenReady = playWhenReady && screenStarted
+            player.playWhenReady = playWhenReady && screenStarted && !adPlayback.enabled
         }
 
         ensurePlaybackRequest(requestId)
@@ -800,6 +859,10 @@ class PlayerViewModel @Inject constructor(
 
     private fun showIncompleteDownloadMessage() {
         if (_uiState.value.downloadNeedsRepair) return
+        captureCheckpoint()?.let { checkpoint ->
+            val target = adPlayback.pendingTargetMs ?: checkpoint.positionMs
+            retryPosition = PlaybackStart(target, checkpoint.identity.timeline?.toOriginalMs(target))
+        }
         downloadTaskId?.let(downloadManager::markOfflineCopyMissing)
         waitingForNetwork = false
         commit(PlayerContract.Mutation.PlaybackChanged(isPlaying = false, isBuffering = false))
@@ -872,6 +935,7 @@ class PlayerViewModel @Inject constructor(
 
     private fun onStop() {
         screenStarted = false
+        adPlayback.setForeground(false)
         if (!castController.state.value.isCasting) {
             player.pause()
         }
@@ -901,7 +965,7 @@ class PlayerViewModel @Inject constructor(
                 currentItem.buildUpon().setMediaId(replayIdentity.mediaId).build()
             )
         }
-        applySeek(0L)
+        seekPlaybackTo(0L)
         commit(PlayerContract.Mutation.ResumePositionChanged(null))
         persistCheckpoint(captureCheckpoint())
     }
@@ -909,6 +973,7 @@ class PlayerViewModel @Inject constructor(
     private fun setPlaybackSpeed(speed: Float) {
         val nextSpeed = speed.coerceIn(0.75f, 2.0f)
         player.setPlaybackSpeed(nextSpeed)
+        adPlayback.speedChanged()
         commit(PlayerContract.Mutation.PlaybackSpeedChanged(nextSpeed))
         persistPlayerSettings()
     }
@@ -946,6 +1011,10 @@ class PlayerViewModel @Inject constructor(
             if (captureCheckpoint()?.identity != identity || !isSelected(identity)) return@launch
             result.onSuccess { markedSegment ->
                 showPlayerToast(markedSegment.message)
+                if (adPlayback.enabled) {
+                    adPlayback.recheck()
+                    return@onSuccess
+                }
                 skipAdsAtPlayhead()
             }.onFailure { error ->
                 showPlayerToast(error.message ?: "广告标记失败")
@@ -954,6 +1023,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun onHlsAdDetected(event: HlsAdDetectedEvent) {
+        if (adPlayback.enabled) return
         val state = _uiState.value
         val episode = state.currentEpisode ?: return
         if (event.rootUrl != episode.url && event.playlistUrl != episode.url) return
@@ -972,6 +1042,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     private suspend fun skipAdsAtPlayhead() {
+        if (adPlayback.enabled) return
         if (scrubbing.get()) return
         withContext(Dispatchers.Main.immediate) {
             val castState = castController.state.value
@@ -993,6 +1064,7 @@ class PlayerViewModel @Inject constructor(
     private fun seekPlaybackTo(positionMs: Long, castState: CastState = castController.state.value) {
         val identity = captureCheckpoint(castState = castState)?.identity
         if (!castState.isCasting && (identity == null || !isSelected(identity))) return
+        if (!castState.isCasting && adPlayback.seek(positionMs)) return
         val snapped = identity?.let { hlsPlaybackGateway.snapOutOfAd(it.originUrl, positionMs, it.timeline) }
             ?: positionMs
         lastAdSnapTargetMs = if (snapped == positionMs) null else snapped
@@ -1004,6 +1076,7 @@ class PlayerViewModel @Inject constructor(
             seekCastTo(positionMs, castState)
             return
         }
+        if (adPlayback.seek(positionMs)) return
         player.seekTo(positionMs.coerceAtLeast(0L))
         publishProgress(force = true)
     }
@@ -1085,7 +1158,7 @@ class PlayerViewModel @Inject constructor(
         val next = PlayerContract.ProgressUi(
             positionMs = checkpoint.positionMs,
             durationMs = checkpoint.durationMs,
-            bufferedPositionMs = snapshot.bufferedMs
+            bufferedPositionMs = adPlayback.bufferedUntil(checkpoint.positionMs, snapshot.bufferedMs)
         )
         if (force || next != _progress.value) {
             _progress.value = next
@@ -1338,7 +1411,7 @@ class PlayerViewModel @Inject constructor(
         val identity = activePlayback ?: return null
         if (player.currentMediaItem?.mediaId != identity.mediaId) return null
         return PlaybackCheckpoint(
-            identity, player.currentPosition.coerceAtLeast(0L),
+            identity, (adPlayback.heldPositionMs ?: player.currentPosition).coerceAtLeast(0L),
             player.duration.coerceAtLeast(0L), completed
         )
     }
@@ -1406,6 +1479,9 @@ class PlayerViewModel @Inject constructor(
         persistCheckpoint(captureCheckpoint())
         checkpointWriter.close()
         cleared = true
+        adPlayback.detach()
+        adPlayback.captureFrame = null
+        adPlayback.surfaceTimestamp = null
         playbackRequestId += 1L
         playbackRequestJob?.cancel()
         castRequestJob?.cancel()

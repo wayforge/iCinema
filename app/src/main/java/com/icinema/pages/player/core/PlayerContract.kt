@@ -4,6 +4,8 @@ import com.icinema.domain.model.PlaySource
 import com.icinema.domain.model.PlayableEpisode
 import com.icinema.domain.model.Video
 import com.icinema.cast.CastState
+import android.graphics.Bitmap
+import com.icinema.pages.player.core.AdPlaybackState
 
 private const val DEFAULT_PLAYBACK_SPEED = 1.0f
 
@@ -55,7 +57,8 @@ object PlayerContract {
         val playerToastToken: Long = 0L,
         val isOffline: Boolean = false,
         val downloadRepair: DownloadRepair? = null,
-        val presentedEpisode: PresentedEpisode? = null
+        val presentedEpisode: PresentedEpisode? = null,
+        val adPlayback: AdPlaybackState = AdPlaybackState()
     ) {
         val downloadNeedsRepair: Boolean get() = downloadRepair != null
     }
@@ -100,6 +103,8 @@ object PlayerContract {
         data object DismissPlayerToast : UiIntent
         data object ScrubStarted : UiIntent
         data object ScrubEnded : UiIntent
+        data class FrameCaptureAvailable(val capture: (() -> Bitmap?)?, val timestamp: (() -> Long)?) : UiIntent
+        data object RetryAdPreparation : UiIntent
     }
 
     sealed interface UiEffect {

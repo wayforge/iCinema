@@ -44,7 +44,7 @@ class DetailViewModel @Inject constructor(
     private val network: NetworkStatus
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(DetailContract.UiState(isOffline = !network.online.value))
+    private val _uiState = MutableStateFlow(DetailContract.UiState(isLoading = true, isOffline = !network.online.value))
     val uiState: StateFlow<DetailContract.UiState> = _uiState.asStateFlow()
 
     private val _uiEffect = Channel<DetailContract.UiEffect>()
@@ -158,21 +158,22 @@ class DetailViewModel @Inject constructor(
     private fun loadVideo(videoId: Long) {
         if (_uiState.value.currentVideoId != videoId) dismissCastFlow()
         loadJob?.cancel()
+        commit(DetailContract.Mutation.LoadStarted(videoId))
         loadJob = viewModelScope.launch {
-            commit(DetailContract.Mutation.LoadStarted(videoId))
+            val result = network.requestWhileOnline { bizPort.loadVideo(videoId) }
+            if (!isActive) return@launch
+            val video = result?.getOrNull()
+            if (video != null) {
+                showVideo(video, fromCache = false)
+                return@launch
+            }
+            // Cached details are a fallback, not an intermediate network loading state.
             if (_uiState.value.video?.id != videoId) {
                 bizPort.loadCachedVideo(videoId)?.let { showVideo(it, fromCache = true) }
             }
-            val result = network.requestWhileOnline { bizPort.loadVideo(videoId) }
-            if (result == null) {
-                commit(DetailContract.Mutation.LoadFailed(videoId, "联网后会自动加载影片详情"))
-                return@launch
-            }
-            result
-                .onSuccess { if (isActive) showVideo(it, fromCache = false) }
-                .onFailure {
-                    if (isActive) commit(DetailContract.Mutation.LoadFailed(videoId, "暂时没有获取到影片详情"))
-                }
+            if (!isActive) return@launch
+            commit(DetailContract.Mutation.LoadFailed(videoId,
+                if (result == null) "联网后会自动加载影片详情" else "暂时没有获取到影片详情"))
         }
     }
 

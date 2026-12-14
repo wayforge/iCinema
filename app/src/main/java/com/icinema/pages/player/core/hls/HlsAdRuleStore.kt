@@ -5,6 +5,7 @@ import com.google.gson.Gson
 import com.google.gson.JsonParser
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -23,6 +24,9 @@ class HlsAdRuleStore @Inject constructor(
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val lock = Any()
+    private val ruleRevision = AtomicLong(0L)
+    val revision: Long get() = ruleRevision.get()
+    private var compiledPatterns: Map<String, Regex> = emptyMap()
 
     private var rulesCache: List<HlsAdRule>? = null
     private var knownCache: List<HlsKnownAdUrl>? = null
@@ -84,12 +88,13 @@ class HlsAdRuleStore @Inject constructor(
         playlistUrl: String,
         segmentUrl: String,
         contentFingerprint: HlsContentFingerprint? = null,
-        recordHits: Boolean = false
+        recordHits: Boolean = false,
+        enrichFingerprint: Boolean = true
     ): List<HlsAdRule> {
         val snapshot = matchIndex()
         val fingerprintRule = contentFingerprint?.let { snapshot.fingerprints[fingerprintKey(it)] }
-        val matchedRules = listOfNotNull(fingerprintRule, findUrlRule(snapshot, playlistUrl, segmentUrl, contentFingerprint))
-            .distinctBy { it.id }
+        val matchedRules = fingerprintRule?.let { listOf(it) }
+            ?: listOfNotNull(findUrlRule(snapshot, playlistUrl, segmentUrl, contentFingerprint))
         if (matchedRules.isNotEmpty()) {
             val rule = matchedRules.first()
             rememberKnownAdUrl(
@@ -100,7 +105,7 @@ class HlsAdRuleStore @Inject constructor(
                         HlsContentFingerprint(it.contentSha256!!, it.contentLength!!)
                     }
             )
-            if (contentFingerprint != null && !rule.hasContentFingerprint) {
+            if (enrichFingerprint && contentFingerprint != null && !rule.hasContentFingerprint) {
                 attachFingerprint(rule.id, contentFingerprint)
             }
         }
@@ -113,7 +118,7 @@ class HlsAdRuleStore @Inject constructor(
 
     private fun matchIndex(): MatchIndex = synchronized(lock) {
         ensureCacheLocked()
-        MatchIndex(knownUrlRules, exactUrlRules, patternRulesCache, fingerprintIndex)
+        MatchIndex(knownUrlRules, exactUrlRules, patternRulesCache, fingerprintIndex, compiledPatterns)
     }
 
     private fun findUrlRule(index: MatchIndex, playlistUrl: String, segmentUrl: String,
@@ -125,7 +130,7 @@ class HlsAdRuleStore @Inject constructor(
         return index.known[segmentUrl.trim()]?.firstOrNull(::applies)
             ?: index.exact[segmentUrl.trim()]?.firstOrNull(::applies)
             ?: index.exact[normalizeUrlKey(segmentUrl)]?.firstOrNull { !it.hasContentFingerprint && applies(it) }
-            ?: index.patterns.firstOrNull { applies(it) && HlsAdRuleMatcher.matchesUrl(it, segmentUrl) }
+            ?: index.patterns.firstOrNull { applies(it) && index.regexes[it.id]?.matches(segmentUrl) == true }
     }
 
     fun upsertMarkedSegment(
@@ -468,6 +473,7 @@ class HlsAdRuleStore @Inject constructor(
     }
 
     private fun invalidateCacheLocked() {
+        ruleRevision.incrementAndGet()
         rulesCache = null
         knownCache = null
         knownUrlRules = emptyMap()
@@ -475,6 +481,7 @@ class HlsAdRuleStore @Inject constructor(
         fingerprintIndex = emptyMap()
         enabledRulesCache = emptyList()
         patternRulesCache = emptyList()
+        compiledPatterns = emptyMap()
     }
 
     private fun rebuildIndexesLocked(
@@ -484,6 +491,9 @@ class HlsAdRuleStore @Inject constructor(
         val enabled = rules.filter { it.enabled }
         enabledRulesCache = enabled
         patternRulesCache = enabled.filter { !it.urlPattern.isNullOrBlank() }
+        compiledPatterns = patternRulesCache.mapNotNull { rule ->
+            runCatching { rule.id to Regex(rule.urlPattern!!) }.getOrNull()
+        }.toMap()
         exactUrlRules = enabled.filter { it.segmentUrl.isNotBlank() }
             .groupBy { if (it.hasContentFingerprint) it.segmentUrl.trim() else normalizeUrlKey(it.segmentUrl) }
         val byId = enabled.associateBy { it.id }
@@ -497,6 +507,7 @@ class HlsAdRuleStore @Inject constructor(
     }
 
     private fun encodeRulesLocked(rules: List<HlsAdRule>) {
+        ruleRevision.incrementAndGet()
         prefs.edit().putString(KEY_RULES, gson.toJson(rules)).apply()
         rulesCache = rules
         rebuildIndexesLocked(
@@ -508,10 +519,10 @@ class HlsAdRuleStore @Inject constructor(
     private fun encodeKnownAdUrlsLocked(urls: List<HlsKnownAdUrl>) {
         prefs.edit().putString(KEY_KNOWN_AD_URLS, gson.toJson(urls)).apply()
         knownCache = urls
-        rebuildIndexesLocked(
-            rulesCache ?: decodeRulesFromDisk(),
-            urls
-        )
+        val byId = enabledRulesCache.associateBy { it.id }
+        knownUrlRules = urls.mapNotNull { entry ->
+            byId[entry.ruleId]?.let { entry.segmentUrl.trim() to it }
+        }.groupBy({ it.first }, { it.second })
     }
 
     private fun buildMatchText(segmentUrl: String): String {
@@ -579,7 +590,8 @@ class HlsAdRuleStore @Inject constructor(
         val known: Map<String, List<HlsAdRule>>,
         val exact: Map<String, List<HlsAdRule>>,
         val patterns: List<HlsAdRule>,
-        val fingerprints: Map<String, HlsAdRule>
+        val fingerprints: Map<String, HlsAdRule>,
+        val regexes: Map<String, Regex>
     )
 
     private companion object {

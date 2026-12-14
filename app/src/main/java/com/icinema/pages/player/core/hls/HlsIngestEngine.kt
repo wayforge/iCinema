@@ -1,6 +1,7 @@
 package com.icinema.pages.player.core.hls
 
 import com.icinema.data.network.NetworkStatus
+import com.icinema.pages.player.core.ad.AdRecognitionService
 
 import android.util.Log
 import java.util.ArrayDeque
@@ -29,6 +30,12 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Call
@@ -43,7 +50,8 @@ class HlsIngestEngine @Inject constructor(
     private val cache: HlsPersistentCache,
     private val manifestRewriter: HlsManifestRewriter,
     private val adRuleStore: HlsAdRuleStore,
-    private val network: NetworkStatus
+    private val network: NetworkStatus,
+    private val recognition: AdRecognitionService
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlight = Collections.synchronizedSet(mutableSetOf<String>())
@@ -63,6 +71,7 @@ class HlsIngestEngine @Inject constructor(
     private val episodeGeneration = AtomicLong(0L)
     @Volatile private var offlineGeneration = -1L
     @Volatile private var expiredGeneration = -1L
+    @Volatile private var inspectionGeneration = -1L
 
     private val freezeLock = Any()
     private var frozenRootUrl: String? = null
@@ -171,6 +180,7 @@ class HlsIngestEngine @Inject constructor(
     }
 
     fun continueSession(playlistUrl: String, playlist: String, expectedGeneration: Long = currentGeneration()) {
+        if (inspectionGeneration == currentGeneration()) return
         if (!network.online.value) return
         val generation = synchronized(episodeLock) {
             if (activeEpisodeRootUrl == null) return
@@ -201,6 +211,7 @@ class HlsIngestEngine @Inject constructor(
 
     /** A seek replaces pending speculative work with a small window at the requested resource. */
     fun onResourceRequested(playlistUrl: String, resourceUrl: String) {
+        if (inspectionGeneration == currentGeneration()) return
         if (!belongsToActiveTree(playlistUrl)) return
         if (synchronized(snapshotLock) { playlistSnapshots[playlistUrl]?.segmentUrls?.contains(resourceUrl) } != true) return
         val generation = episodeGeneration.get()
@@ -306,7 +317,7 @@ class HlsIngestEngine @Inject constructor(
             return false
         }
         val ready = if (!allowNetwork) {
-            val timeline = freezeAdIndex(rootUrl, offline = true)
+            val timeline = freezeAdIndex(rootUrl, offline = true, preserveOriginal = true)
             val position = originalPositionMs?.let { timeline?.toPlaybackMs(it) ?: it } ?: positionMs
             isOfflinePositionCached(rootUrl, timeline, position)
         } else {
@@ -364,8 +375,9 @@ class HlsIngestEngine @Inject constructor(
      * Block until first non-ad media segment is cached (or timeout).
      * Starts session if needed. Uses download/disk cache first.
      */
-    suspend fun awaitReady(rootUrl: String, timeoutMs: Long = READY_TIMEOUT_MS, refresh: Boolean = false): Boolean {
-        if (refresh) return awaitRefreshedTree(rootUrl, timeoutMs)
+    suspend fun awaitReady(rootUrl: String, timeoutMs: Long = READY_TIMEOUT_MS, refresh: Boolean = false,
+                           manifestOnly: Boolean = false): Boolean {
+        if (refresh) return awaitRefreshedTree(rootUrl, timeoutMs, manifestOnly)
         currentCoroutineContext().ensureActive()
         Log.i(TAG, "awaitReady begin timeoutMs=$timeoutMs root=${rootUrl.shortUrl()}")
         var generation = 0L
@@ -375,6 +387,7 @@ class HlsIngestEngine @Inject constructor(
         if (fromDisk) {
             return true
         }
+        if (manifestOnly && findSnapshot(rootUrl) != null) return true
         startSession(rootUrl, forceRestart = false, expectedGeneration = generation)
         if (isReady(rootUrl)) {
             publishProgress(phase = HlsIngestPhase.Ready, ready = true)
@@ -387,7 +400,7 @@ class HlsIngestEngine @Inject constructor(
             while (true) {
                 if (activeRoot() != rootUrl || activeCacheGeneration != cache.generation) return@withTimeoutOrNull false
                 if (hasExpiredAddress(rootUrl)) return@withTimeoutOrNull false
-                if (isReady(rootUrl)) return@withTimeoutOrNull true
+                if (isReady(rootUrl) || manifestOnly && findSnapshot(rootUrl) != null) return@withTimeoutOrNull true
                 val failed = _progress.value.phase == HlsIngestPhase.Failed &&
                     activeRoot() == rootUrl
                 if (failed) return@withTimeoutOrNull false
@@ -426,7 +439,7 @@ class HlsIngestEngine @Inject constructor(
         return ok
     }
 
-    private suspend fun awaitRefreshedTree(rootUrl: String, timeoutMs: Long): Boolean {
+    private suspend fun awaitRefreshedTree(rootUrl: String, timeoutMs: Long, manifestOnly: Boolean): Boolean {
         currentCoroutineContext().ensureActive()
         val refreshedTree = CompletableDeferred<Boolean>()
         val generation = startSession(rootUrl, forceRestart = true, expectedGeneration = null, refreshedTree = refreshedTree)
@@ -435,7 +448,8 @@ class HlsIngestEngine @Inject constructor(
         try {
             ready = withTimeoutOrNull(timeoutMs) {
                 if (!refreshedTree.await()) return@withTimeoutOrNull false
-                while (isGenerationActive(generation) && !hasExpiredAddress(rootUrl) && !isReady(rootUrl)) delay(READY_POLL_MS)
+                while (isGenerationActive(generation) && !hasExpiredAddress(rootUrl) &&
+                    !(manifestOnly && findSnapshot(rootUrl) != null) && !isReady(rootUrl)) delay(READY_POLL_MS)
                 isGenerationActive(generation) && !hasExpiredAddress(rootUrl)
             } == true
             return ready
@@ -463,8 +477,8 @@ class HlsIngestEngine @Inject constructor(
      * Snapshot ads known at prepare time. Later detections update the index only;
      * VOD rewrite keeps this frozen set so the player timeline does not shrink.
      */
-    fun freezeAdIndex(rootUrl: String, offline: Boolean = false): HlsPlaybackTimeline? {
-        val timeline = createTimeline(rootUrl, offline)
+    fun freezeAdIndex(rootUrl: String, offline: Boolean = false, preserveOriginal: Boolean = false): HlsPlaybackTimeline? {
+        val timeline = createTimeline(rootUrl, offline, preserveOriginal)
         synchronized(freezeLock) {
             frozenRootUrl = rootUrl
             frozenTimeline = timeline
@@ -483,16 +497,18 @@ class HlsIngestEngine @Inject constructor(
         timeline?.snapOutOfAd(positionMs) { it in timeline.markerAds || adRuleStore.isUrlAd(timeline.playlistUrl, it) }
             ?: positionMs
 
-    private fun createTimeline(rootUrl: String, offline: Boolean): HlsPlaybackTimeline? {
+    private fun createTimeline(rootUrl: String, offline: Boolean, preserveOriginal: Boolean): HlsPlaybackTimeline? {
         val path = findSnapshotPath(rootUrl) ?: return null
         val media = path.last()
         val masters = path.dropLast(1)
-        val oneVideoClock = offline || masters.none { it.variantCount > 1 }
+        val oneVideoClock = preserveOriginal || offline || masters.none { it.variantCount > 1 }
         val canIdentify = oneVideoClock && media.isVod && media.independentSegmentUrls && media.validDurations
         val selectedChildren = path.zipWithNext().associate { (master, child) -> master.playlistUrl to child.playlistUrl }
         val manifests = path.filter { it.isVod || it.segments.isEmpty() }.associate { it.playlistUrl to it.body }
-        return HlsPlaybackTimeline(media.playlistUrl, media.segments, cutUrls(path, offline), canIdentify,
-            selectedChildren, manifests, media.markerAds)
+        return HlsPlaybackTimeline(media.playlistUrl, media.segments,
+            if (preserveOriginal) emptySet() else cutUrls(path, offline), canIdentify,
+            selectedChildren, manifests, media.markerAds,
+            inspectionEnabled = preserveOriginal && canIdentify && masters.none { it.hasSeparateRenditions })
     }
 
     private fun cutUrls(path: List<HlsPlaylistSnapshot>, offline: Boolean): Set<String> {
@@ -602,6 +618,147 @@ class HlsIngestEngine @Inject constructor(
     fun activeRoot(): String? = synchronized(episodeLock) { activeEpisodeRootUrl }
 
     internal fun currentGeneration(): Long = episodeGeneration.get()
+
+    /** Replace the legacy prefix worker with session-owned eager acquisition. */
+    internal fun claimInspection() {
+        inspectionGeneration = currentGeneration()
+        clearPendingQueue()
+        cancelCallsExcept(null)
+    }
+
+    /** IO-only resource acquisition shared with the existing ingest/cache locks. */
+    internal fun receiveForInspection(rootUrl: String, resourceUrl: String, allowNetwork: Boolean,
+                                      generation: Long, job: Job, inMemory: Boolean = false,
+                                      onBytes: (Int) -> Unit = {}, checkCancelled: () -> Unit): Long {
+        val cacheGeneration = activeCacheGeneration
+        return cache.withResourceLock(resourceUrl, checkCancelled) {
+            checkCancelled()
+            if (activeRoot() != rootUrl || !isResourceActive(generation, cacheGeneration)) {
+                throw CancellationException("Playback inspection superseded")
+            }
+            cache.cachedResource(resourceUrl)?.let { return@withResourceLock it.length }
+            if (!allowNetwork || !network.online.value) throw HlsInspectionCacheMiss()
+            if (inMemory && !cache.canReceiveTemporary()) throw HlsTemporaryCache.Full()
+            val call = okHttpClient.newCall(Request.Builder().url(resourceUrl).build())
+            call.timeout().timeout(30L, java.util.concurrent.TimeUnit.SECONDS)
+            calls[call] = generation
+            // Cancellation reaches a blocked socket immediately, rather than after its next read.
+            val cancellation = CoroutineScope(job + Dispatchers.Unconfined).launch(start = CoroutineStart.UNDISPATCHED) {
+                try { awaitCancellation() } finally { call.cancel() }
+            }
+            try { call.execute().use { response ->
+                checkCancelled()
+                if (response.code in HlsProxyFailure.expiredStatusCodes) expiredGeneration = generation
+                check(response.code == 200) { "片段接收失败（${response.code}），请重试或切换线路" }
+                val body = response.body ?: error("片段内容为空")
+                cache.receivePlayback(resourceUrl, body.contentType()?.toString(),
+                    object : FilterInputStream(generationInput(body.byteStream(), generation, cacheGeneration)) {
+                        override fun read(bytes: ByteArray, offset: Int, count: Int): Int {
+                            checkCancelled()
+                            return super.read(bytes, offset, count).also { if (it > 0) onBytes(it) }
+                        }
+                    }, expectedLength = body.contentLength().takeIf { it >= 0 },
+                    expectedGeneration = cacheGeneration, inMemory = inMemory, checkActive = checkCancelled).length
+            } } finally {
+                calls.remove(call)
+                cancellation.cancel()
+            }
+        }
+    }
+
+    /** One receiver per playback session; target waits never own/cancel these workers. */
+    internal fun startInspectionReception(owner: CoroutineScope, rootUrl: String, timeline: HlsPlaybackTimeline,
+                                         allowNetwork: Boolean, target: () -> Int, retryVersion: () -> Long,
+                                         onReady: (Int) -> Unit, onFailure: (Int, Exception) -> Unit,
+                                         onBytes: (Int) -> Unit): Job = owner.launch {
+        val generation = currentGeneration()
+        val segments = timeline.segments
+        val scheduling = Any()
+        val claimed = BooleanArray(segments.size)
+        val completed = BooleanArray(segments.size)
+        val failed = BooleanArray(segments.size)
+        val blockedUntilRelease = LongArray(segments.size) { -1L }
+        var retries = retryVersion()
+        val serial = Mutex()
+        val fallbackLock = Mutex()
+        val serialMode = java.util.concurrent.atomic.AtomicBoolean(false)
+        val permits = kotlinx.coroutines.sync.Semaphore(4)
+        Log.i(TAG, "eager start generation=$generation segments=${segments.size} parallel=4 network=$allowNetwork")
+        coroutineScope {
+            repeat(4) {
+                launch {
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val index = synchronized(scheduling) {
+                            if (retries != retryVersion()) { failed.fill(false); retries = retryVersion() }
+                            val requested = target().coerceIn(0, (segments.size - 1).coerceAtLeast(0))
+                            fun eligible(i: Int): Boolean = !claimed[i] && !failed[i] &&
+                                (blockedUntilRelease[i] < 0 || cache.temporaryReleaseVersion() != blockedUntilRelease[i]) &&
+                                (!cache.temporaryPlayback || i >= requested &&
+                                    (segments[i].startSeconds ?: 0.0) < (segments[requested].startSeconds ?: 0.0) + 30)
+                            // A seek can need previously consumed temporary data. Only its near
+                            // target is refetched; evicted past/far data is not downloaded in a loop.
+                            val urgent = (requested until minOf(segments.size, requested + 4)).firstOrNull { i ->
+                                eligible(i) && (!cache.isCached(segments[i].url) ||
+                                    segments[i].requiredResources.any { !cache.isCached(it) })
+                            }
+                            val next = urgent ?: segments.indices.firstOrNull { eligible(it) && !completed[it] }
+                            next?.also { claimed[it] = true }
+                        }
+                        if (index == null) {
+                            delay(250L)
+                            continue
+                        }
+                        try {
+                            suspend fun receive() {
+                                val context = currentCoroutineContext()
+                                for (url in segments[index].requiredResources + segments[index].url) {
+                                    try {
+                                        receiveForInspection(rootUrl, url, allowNetwork, generation, context[Job]!!,
+                                            inMemory = cache.temporaryPlayback, onBytes = onBytes) { context.ensureActive() }
+                                    } catch (error: HlsCacheWriteException) {
+                                        receiveForInspection(rootUrl, url, allowNetwork, generation, context[Job]!!,
+                                            inMemory = true, onBytes = onBytes) { context.ensureActive() }
+                                    }
+                                }
+                            }
+                            try {
+                                permits.acquire()
+                                try {
+                                    if (serialMode.get() || cache.temporaryPlayback) serial.withLock { receive() } else receive()
+                                } finally { permits.release() }
+                            } catch (error: Exception) {
+                                    if (error is CancellationException || error is HlsTemporaryCache.Full ||
+                                        !allowNetwork) throw error
+                                    // Drain concurrent work before testing this failed segment alone.
+                                    fallbackLock.withLock {
+                                        serialMode.set(true)
+                                        var acquired = 0
+                                        try {
+                                            repeat(4) { permits.acquire(); acquired++ }
+                                            receive()
+                                        } finally { repeat(acquired) { permits.release() } }
+                                    }
+                            }
+                            synchronized(scheduling) { completed[index] = true }
+                            Log.i(TAG, "eager ready generation=$generation segment=$index total=${segments.size} " +
+                                "temporary=${cache.temporaryPlayback} serial=${serialMode.get()}")
+                            onReady(index)
+                        } catch (error: HlsTemporaryCache.Full) {
+                            synchronized(scheduling) { blockedUntilRelease[index] = cache.temporaryReleaseVersion() }
+                        } catch (error: Exception) {
+                            if (error is CancellationException) throw error
+                            synchronized(scheduling) { failed[index] = true }
+                            Log.w(TAG, "eager failed generation=$generation segment=$index reason=${error.javaClass.simpleName}")
+                            onFailure(index, error)
+                        } finally {
+                            synchronized(scheduling) { claimed[index] = false }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     private fun findSnapshot(playlistUrl: String): HlsPlaylistSnapshot? = findSnapshotPath(playlistUrl)?.last()
 
@@ -736,14 +893,12 @@ class HlsIngestEngine @Inject constructor(
         cacheGeneration: Long = activeCacheGeneration
     ) {
         if (urls.isEmpty() || generation == offlineGeneration || !isResourceActive(generation, cacheGeneration)) return
-        val cuts = if (prioritizeContent) {
-            activeRoot()?.let(::findSnapshotPath)?.takeIf { it.last().playlistUrl == playlistUrl }
-                ?.let { cutUrls(it, offline = false) }.orEmpty()
-        } else emptySet()
+        if (generation != 0L && generation == inspectionGeneration) return
         var added = 0
         var alreadyCached = 0
         synchronized(queueLock) {
-            urls.asSequence().filterNot(cuts::contains).take(INITIAL_RESOURCE_PREFETCH_LIMIT).forEach { url ->
+            // Receive original resources, including ads: some upstreams gate subsequent content.
+            urls.asSequence().filterNot(cache::isCached).take(INITIAL_RESOURCE_PREFETCH_LIMIT).forEach { url ->
                 if (cache.isCached(url)) {
                     alreadyCached += 1
                     return@forEach
@@ -868,19 +1023,7 @@ class HlsIngestEngine @Inject constructor(
     private fun classifyDownloadedSegment(playlistUrl: String, segmentUrl: String) {
         if (synchronized(snapshotLock) { playlistSnapshots[playlistUrl]?.segmentUrls?.contains(segmentUrl) } != true) return
         // Primary path: hash bytes then match global fingerprints (+ URL secondary inside store).
-        val fingerprint = cache.contentFingerprint(segmentUrl)
-        val matched = adRuleStore.matchingAdRules(
-            playlistUrl = playlistUrl,
-            segmentUrl = segmentUrl,
-            contentFingerprint = fingerprint,
-            recordHits = false
-        )
-        if (matched.isEmpty()) return
-        Log.i(
-            TAG,
-            "classify AD rule=${matched.first().id.take(8)} " +
-                "fp=${fingerprint?.sha256?.take(8)} ${segmentUrl.shortUrl()}"
-        )
+        if (recognition.inspect(playlistUrl, segmentUrl) != AdRecognitionService.Decision.Ad) return
         // A run of fingerprint-matched ads must not strand preparation at the end of its prefix.
         if (!isReady(activeRoot() ?: playlistUrl)) {
             synchronized(snapshotLock) { playlistSnapshots[playlistUrl]?.body }?.let { continueSession(playlistUrl, it) }

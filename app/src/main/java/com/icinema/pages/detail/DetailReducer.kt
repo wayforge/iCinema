@@ -9,7 +9,7 @@ class DetailReducer @Inject constructor() {
     ): DetailContract.UiState {
         return when (mutation) {
             is DetailContract.Mutation.LoadStarted -> {
-                if (current.video?.id == mutation.videoId) return current.copy(error = null)
+                if (current.video?.id == mutation.videoId) return current.copy(isLoading = true, error = null)
                 current.copy(
                     currentVideoId = mutation.videoId,
                     isLoading = true,

@@ -14,8 +14,8 @@ class PlaybackCacheManager @Inject constructor(
         File(context.noBackupFilesDir, "hls-proxy").also { it.mkdirs() }
     }
 
-    /** Budget applies to new automatic data; protected downloads are excluded. */
-    val maxCacheBytes: Long = 512L * 1024L * 1024L
+    /** Automatic playback cache grows until the disk-space reserve requires reclamation. */
+    val maxCacheBytes: Long = Long.MAX_VALUE
 
     @Volatile private var sizeBytes: (() -> Long)? = null
     @Volatile private var clearCache: (() -> Unit)? = null

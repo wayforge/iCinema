@@ -15,7 +15,9 @@ data class PlayerOverlayTokens(
     val panelContent: Color,
     val track: Color,
     val bufferedTrack: Color,
-    val controlScrim: Color
+    val controlScrim: Color,
+    val adTrack: Color = Color(0xFFC5AAFF),
+    val cachedTrack: Color = Color(0xFFD2D5DA)
 )
 
 internal val ICinemaPlayerOverlayTokens = PlayerOverlayTokens(

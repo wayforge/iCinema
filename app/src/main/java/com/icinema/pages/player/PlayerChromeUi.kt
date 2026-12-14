@@ -3,6 +3,7 @@ package com.icinema.pages.player
 import com.icinema.cast.CastState
 import com.icinema.domain.model.PlayableEpisode
 import com.icinema.domain.model.Video
+import com.icinema.pages.player.core.AdPlaybackState
 
 /**
  * Structural player chrome snapshot without high-frequency clock fields.
@@ -28,7 +29,8 @@ data class PlayerChromeUi(
     val isOffline: Boolean = false,
     val downloadRepair: PlayerContract.DownloadRepair? = null,
     val canPlayPrevious: Boolean = false,
-    val canPlayNext: Boolean = false
+    val canPlayNext: Boolean = false,
+    val adPlayback: AdPlaybackState = AdPlaybackState()
 )
 
 fun PlayerContract.UiState.toChromeUi(): PlayerChromeUi {
@@ -53,6 +55,7 @@ fun PlayerContract.UiState.toChromeUi(): PlayerChromeUi {
         downloadRepair = downloadRepair,
         canPlayPrevious = playSources.firstOrNull { it.key == selectedSourceKey }
             ?.episodes?.any { it.index < selectedEpisodeIndex } == true,
-        canPlayNext = canPlayNext
+        canPlayNext = canPlayNext,
+        adPlayback = adPlayback
     )
 }

@@ -31,13 +31,14 @@ class HlsPlaybackGateway @Inject constructor(
             // Download page / prior cache: if first content TS exists, open proxy immediately.
             // awaitReady also tries disk first, then networks only for missing prefix.
             val useNetwork = allowNetwork && !downloadOnly
-            var refreshed = refreshPlaylists && useNetwork
-            var ready = if (useNetwork) ingestEngine.awaitReady(originUrl, refresh = refreshed)
+            var refreshed = (refreshPlaylists || ingestEngine.hasExpiredAddress(originUrl)) && useNetwork
+            val manifestOnly = target == HlsProxyTarget.Loopback
+            var ready = if (useNetwork) ingestEngine.awaitReady(originUrl, refresh = refreshed, manifestOnly = manifestOnly)
                 else ingestEngine.tryReadyFromDiskCache(originUrl, allowNetwork = false,
                     positionMs = positionMs, originalPositionMs = originalPositionMs, downloadOnly = downloadOnly)
             if (!ready && useNetwork && !refreshed && ingestEngine.hasExpiredAddress(originUrl)) {
                 refreshed = true
-                ready = ingestEngine.awaitReady(originUrl, refresh = true)
+                ready = ingestEngine.awaitReady(originUrl, refresh = true, manifestOnly = manifestOnly)
             }
             val fromDisk = ready && ingestEngine.progress.value.ready
             if (!ready) {
@@ -46,7 +47,8 @@ class HlsPlaybackGateway @Inject constructor(
                 Log.e(TAG, "prepare not ready: $detail")
                 error(detail)
             }
-            val timeline = if (useNetwork) ingestEngine.freezeAdIndex(originUrl) else ingestEngine.frozenTimeline(originUrl)
+            val timeline = if (useNetwork) ingestEngine.freezeAdIndex(originUrl,
+                preserveOriginal = target == HlsProxyTarget.Loopback) else ingestEngine.frozenTimeline(originUrl)
             val playbackUrl = deliveryProxy.playbackUrl(originUrl, target, timeline, refreshed,
                 offline = !useNetwork, downloadOnly = downloadOnly)
             val progress = ingestEngine.progress.value
@@ -107,6 +109,7 @@ class HlsPlaybackGateway @Inject constructor(
         get() = ingestEngine.adDetectedEvents
 
     fun activeOriginUrl(): String? = ingestEngine.activeRoot()
+    fun needsAddressRefresh(originUrl: String): Boolean = ingestEngine.hasExpiredAddress(originUrl)
 
     /** If [positionMs] is inside an ad still on the frozen player timeline, snap past it. */
     fun snapOutOfAd(originUrl: String, positionMs: Long): Long {
