@@ -1,6 +1,6 @@
 # iCinema 独立产品 UI 系统契约
 
-状态：未来实施契约，当前未创建下述新代码。上位规范：[产品 UI 总纲](../../superpowers/specs/2026-12-10-product-ui-design.md)。
+状态：已授权实施的目标契约；实际代码覆盖和验证以[实施记录](../../acceptance/2026-12-11-product-ui-progress.md)为准。上位规范：[产品 UI 总纲](../../superpowers/specs/2026-12-10-product-ui-design.md)。
 
 ## 1. 模块定义与维护目标
 

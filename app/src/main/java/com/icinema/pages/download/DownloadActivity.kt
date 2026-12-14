@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MoreVert
@@ -23,8 +22,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -55,6 +54,7 @@ import com.icinema.domain.model.DownloadTask
 import com.icinema.pages.player.PlayerActivity
 import com.icinema.pages.widgets.LibraryEmptyState
 import com.icinema.pages.widgets.LibraryTopBar
+import com.icinema.ui.components.ICinemaSectionHeader
 import com.icinema.ui.theme.enableICinemaEdgeToEdge
 import com.icinema.ui.theme.iCinemaTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -149,6 +149,7 @@ internal fun DownloadContent(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
+        val (downloaded, unfinished) = state.tasks.partition { it.isFullyDownloaded }
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp),
@@ -167,15 +168,20 @@ internal fun DownloadContent(
                     modifier = Modifier.fillParentMaxHeight(0.6f)
                 )
             }
-            items(state.tasks, key = { it.id }) { task ->
-                DownloadTaskCard(
-                    task = task,
-                    onPause = { onIntent(DownloadContract.UiIntent.Pause(task.id)) },
-                    onResume = { onIntent(DownloadContract.UiIntent.Resume(task.id)) },
-                    onPlay = { onIntent(DownloadContract.UiIntent.Play(task.id)) },
-                    onDelete = { pendingDeleteId = task.id },
-                    isOffline = state.isOffline
-                )
+            for ((title, tasks) in listOf("未完成" to unfinished, "已下载" to downloaded)) {
+                if (tasks.isNotEmpty()) {
+                    item(key = title) { ICinemaSectionHeader(title) }
+                    items(tasks, key = { it.id }) { task ->
+                        DownloadTaskCard(
+                            task = task,
+                            onPause = { onIntent(DownloadContract.UiIntent.Pause(task.id)) },
+                            onResume = { onIntent(DownloadContract.UiIntent.Resume(task.id)) },
+                            onPlay = { onIntent(DownloadContract.UiIntent.Play(task.id)) },
+                            onDelete = { pendingDeleteId = task.id },
+                            isOffline = state.isOffline
+                        )
+                    }
+                }
             }
         }
     }
@@ -183,10 +189,10 @@ internal fun DownloadContent(
 
 @Composable
 private fun CacheSummaryCard(bytes: Long, taskCount: Int) {
-    Card(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("已用空间 ${formatBytes(bytes)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -210,10 +216,9 @@ internal fun DownloadTaskCard(
     onDelete: () -> Unit,
     isOffline: Boolean = false
 ) {
-    Card(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+        color = MaterialTheme.colorScheme.background
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
@@ -222,7 +227,8 @@ internal fun DownloadTaskCard(
                 fontWeight = FontWeight.SemiBold
             )
             val status = when {
-                task.status == DownloadTask.STATUS_COMPLETED -> "已下载"
+                task.isFullyDownloaded -> "已下载"
+                task.status == DownloadTask.STATUS_COMPLETED -> "下载未完成"
                 isOffline && task.canPause -> "等待联网"
                 isOffline && task.canResume -> "下载未完成"
                 else -> task.statusLabel
@@ -245,7 +251,7 @@ internal fun DownloadTaskCard(
             ) {
                 if (task.canPlay) TextButton(onClick = onPlay) {
                     Icon(Icons.Filled.PlayCircle, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
-                    Text(if (task.status == DownloadTask.STATUS_COMPLETED || !isOffline) "播放" else "播放已缓存片段")
+                    Text(if (task.isFullyDownloaded || !isOffline) "播放" else "播放已缓存片段")
                 }
                 if (task.canPause) TextButton(onClick = onPause) {
                     Icon(Icons.Filled.Pause, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
@@ -264,6 +270,7 @@ internal fun DownloadTaskCard(
             }
         }
     }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 private fun formatBytes(bytes: Long): String {

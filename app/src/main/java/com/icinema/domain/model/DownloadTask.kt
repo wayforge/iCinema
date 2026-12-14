@@ -29,6 +29,9 @@ data class DownloadTask(
     val needsRepair: Boolean
         get() = status == STATUS_NEEDS_REPAIR
 
+    val isFullyDownloaded: Boolean
+        get() = status == STATUS_COMPLETED && progress == 100
+
     val canPause: Boolean
         get() = status == STATUS_RUNNING || status == STATUS_QUEUED
 

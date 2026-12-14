@@ -5,6 +5,7 @@ import android.net.wifi.WifiManager
 import android.util.Log
 import com.icinema.cast.CastController
 import com.icinema.cast.CastMedia
+import com.icinema.cast.CastSessionId
 import com.icinema.cast.CastState
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.net.DatagramPacket
@@ -13,13 +14,18 @@ import java.net.InetAddress
 import java.net.SocketTimeoutException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -35,8 +41,10 @@ class DlnaCastController @Inject constructor(
     private val _state = MutableStateFlow(CastState())
     override val state: StateFlow<CastState> = _state.asStateFlow()
 
+    private val transportMutex = Mutex()
+    private val deviceLock = Any()
     private val devices = mutableMapOf<String, DlnaDevice>()
-    private var connectedDeviceId: String? = null
+    private var connectedDevice: DlnaDevice? = null
 
     override suspend fun startDiscovery(timeoutMs: Long) {
         Log.d(TAG, "startDiscovery timeoutMs=$timeoutMs")
@@ -45,67 +53,78 @@ class DlnaCastController @Inject constructor(
             discoverDevices(timeoutMs)
         }
         Log.d(TAG, "startDiscovery completed discovered=${discoveredDevices.size}")
-        val connectedDeviceBeforeRefresh = connectedDeviceId?.let { devices[it] }
-        val nextDevices = (discoveredDevices + listOfNotNull(connectedDeviceBeforeRefresh))
-            .distinctBy { it.id }
-        devices.clear()
-        nextDevices.forEach { devices[it.id] = it }
-        val connectedDevice = connectedDeviceId?.let { devices[it]?.toCastDevice() }
-        _state.update {
-            it.copy(
-                isSearching = false,
-                devices = nextDevices.map { device -> device.toCastDevice() },
-                connectedDevice = connectedDevice,
-                errorMessage = null
-            )
+        synchronized(deviceLock) {
+            val nextDevices = (discoveredDevices + listOfNotNull(connectedDevice)).distinctBy { it.id }
+            devices.clear()
+            nextDevices.forEach { devices[it.id] = it }
+            _state.update {
+                it.copy(isSearching = false, devices = nextDevices.map(DlnaDevice::toCastDevice))
+            }
         }
     }
 
-    override suspend fun cast(deviceId: String, media: CastMedia): Result<Unit> {
-        val device = devices[deviceId] ?: return Result.failure(IllegalArgumentException("未找到投屏设备"))
-        val castDevice = device.toCastDevice()
-        _state.update {
-            it.copy(
-                isConnecting = true,
-                connectedDevice = castDevice,
-                errorMessage = null
-            )
+    override suspend fun cast(deviceId: String, media: CastMedia): Result<Unit> = transportMutex.withLock {
+        val device = synchronized(deviceLock) { devices[deviceId] ?: connectedDevice?.takeIf { it.id == deviceId } }
+            ?: return@withLock Result.failure(IllegalArgumentException("未找到投屏设备"))
+        withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
+            // Once the renderer can receive SetAVTransportURI, caller cancellation cannot undo it.
+            // Finish and publish this commit before allowing another transport operation to proceed.
+            withContext(NonCancellable) { commitMedia(device, media) }
         }
+    }
 
-        return runCatching {
-            withContext(Dispatchers.IO) {
-                Log.d(TAG, "cast SetAVTransportURI device=${device.friendlyName} url=${media.url}")
-                sendAction(device, "SetAVTransportURI", DlnaSoap.setUriArguments(media))
-                sendAction(device, "Play", DlnaSoap.playArguments())
+    private fun commitMedia(device: DlnaDevice, media: CastMedia): Result<Unit> {
+        _state.update { it.copy(isConnecting = true, errorMessage = null) }
+        var uriSet = false
+        var started = false
+        var playing = false
+        var positionMs = 0L
+        val result = runCatching {
+            sendAction(device, "SetAVTransportURI", DlnaSoap.setUriArguments(media))
+            uriSet = true
+            sendAction(device, "Play", DlnaSoap.playArguments())
+            started = true
+            playing = true
+            try {
                 if (media.positionMs > 0L) {
                     sendAction(device, "Seek", DlnaSoap.seekArguments(media.positionMs))
+                    positionMs = media.positionMs
+                }
+            } finally {
+                if (!media.playWhenReady) {
+                    sendAction(device, "Pause", DlnaSoap.instanceArguments())
+                    playing = false
                 }
             }
-            connectedDeviceId = device.id
+        }
+        val error = result.exceptionOrNull()?.let { it.message ?: "投屏失败" }
+        synchronized(deviceLock) {
+            val incumbent = connectedDevice
+            if (!uriSet || (!started && incumbent != null && incumbent.id != device.id)) {
+                _state.update { it.copy(isConnecting = false, errorMessage = error) }
+                return result
+            }
+            connectedDevice = device
+            val sessionId = media.sessionId ?: CastSessionId()
             _state.update {
                 it.copy(
                     isConnecting = false,
-                    connectedDevice = castDevice,
+                    connectedDevice = device.toCastDevice(),
                     isCasting = true,
-                    isPlaying = true,
+                    isPlaying = playing,
                     currentMediaTitle = media.title,
                     currentMediaSubtitle = media.subtitle,
                     currentMediaImageUrl = media.imageUrl,
-                    currentPositionMs = media.positionMs.coerceAtLeast(0L),
+                    currentPositionMs = positionMs,
                     durationMs = media.durationMs.coerceAtLeast(0L),
-                    errorMessage = null
-                )
-            }
-        }.onFailure { error ->
-            _state.update {
-                it.copy(
-                    isConnecting = false,
-                    isCasting = false,
-                    isPlaying = false,
-                    errorMessage = error.message ?: "投屏失败"
+                    errorMessage = error,
+                    mediaSessionId = sessionId
                 )
             }
         }
+        // A resume seek can fail after playback has already started.
+        return if (playing && media.playWhenReady) Result.success(Unit) else result
     }
 
     override suspend fun play(): Result<Unit> {
@@ -120,19 +139,46 @@ class DlnaCastController @Inject constructor(
         }
     }
 
-    override suspend fun seekTo(positionMs: Long): Result<Unit> {
-        return sendConnectedAction("Seek", DlnaSoap.seekArguments(positionMs)) {
+    override suspend fun setPlaying(playing: Boolean, expectedSession: CastSessionId?): Result<Unit> =
+        transportMutex.withLock {
+            val current = state.value
+            if (!current.isCasting || current.mediaSessionId !== expectedSession) {
+                return@withLock Result.failure(IllegalStateException("投屏媒体已切换"))
+            }
+            if (playing) {
+                sendConnectedActionLocked("Play", DlnaSoap.playArguments()) { it.copy(isPlaying = true, errorMessage = null) }
+            } else {
+                sendConnectedActionLocked("Pause", DlnaSoap.instanceArguments()) { it.copy(isPlaying = false, errorMessage = null) }
+            }
+        }
+
+    override suspend fun seekTo(positionMs: Long): Result<Unit> =
+        transportMutex.withLock { seekConnectedMedia(positionMs) }
+
+    override suspend fun seekTo(positionMs: Long, expectedSession: CastSessionId?): Result<Unit> =
+        transportMutex.withLock {
+            val current = state.value
+            if (!current.isCasting || current.mediaSessionId !== expectedSession) {
+                return@withLock Result.failure(IllegalStateException("投屏媒体已切换"))
+            }
+            seekConnectedMedia(positionMs)
+        }
+
+    private suspend fun seekConnectedMedia(positionMs: Long): Result<Unit> =
+        sendConnectedActionLocked("Seek", DlnaSoap.seekArguments(positionMs)) {
             it.copy(currentPositionMs = positionMs.coerceAtLeast(0L), errorMessage = null)
         }
-    }
 
-    override suspend fun refreshPlaybackPosition(): Result<Unit> {
+    override suspend fun refreshPlaybackPosition(): Result<Unit> =
+        transportMutex.withLock { refreshConnectedPosition() }
+
+    private suspend fun refreshConnectedPosition(): Result<Unit> {
         val device = connectedDevice() ?: return Result.failure(IllegalStateException("未连接投屏设备"))
         return runCatching {
             val response = withContext(Dispatchers.IO) {
                 sendAction(device, "GetPositionInfo", DlnaSoap.instanceArguments())
             }
-            val position = DlnaSoap.parsePositionInfo(response) ?: return@runCatching
+            val position = DlnaSoap.parsePositionInfo(response) ?: error("投屏设备未返回进度")
             _state.update {
                 it.copy(
                     currentPositionMs = position.currentPositionMs,
@@ -141,48 +187,72 @@ class DlnaCastController @Inject constructor(
                 )
             }
         }.onFailure { error ->
+            if (error is CancellationException) throw error
             _state.update { it.copy(errorMessage = error.message ?: "获取投屏进度失败") }
         }
     }
 
-    override suspend fun stopCasting(): Result<Long?> {
-        val device = connectedDevice()
-        val positionResult = refreshPlaybackPosition()
-        val lastPosition = _state.value.currentPositionMs.takeIf { it > 0L }
+    override suspend fun stopCasting(): Result<Long?> = transportMutex.withLock { stopConnectedMedia() }
 
-        return runCatching {
-            if (device != null) {
-                withContext(Dispatchers.IO) {
-                    sendAction(device, "Stop", DlnaSoap.instanceArguments())
+    override suspend fun stopCasting(expectedSession: CastSessionId?): Result<Long?> = transportMutex.withLock {
+        if (_state.value.mediaSessionId !== expectedSession) {
+            return@withLock Result.failure(IllegalStateException("投屏媒体已切换"))
+        }
+        stopConnectedMedia()
+    }
+
+    private suspend fun stopConnectedMedia(): Result<Long?> {
+        val device = connectedDevice()
+        val positionResult = refreshConnectedPosition()
+        val lastPosition = _state.value.currentPositionMs.takeIf { it > 0L }
+        currentCoroutineContext().ensureActive()
+
+        return withContext(NonCancellable) {
+            runCatching {
+                if (device != null) {
+                    withContext(Dispatchers.IO) {
+                        sendAction(device, "Stop", DlnaSoap.instanceArguments())
+                    }
                 }
+                synchronized(deviceLock) {
+                    connectedDevice = null
+                    _state.update {
+                        it.copy(
+                            connectedDevice = null,
+                            isCasting = false,
+                            isPlaying = false,
+                            currentMediaTitle = "",
+                            currentMediaSubtitle = "",
+                            currentMediaImageUrl = "",
+                            currentPositionMs = 0L,
+                            durationMs = 0L,
+                            errorMessage = positionResult.exceptionOrNull()?.message,
+                            mediaSessionId = null
+                        )
+                    }
+                }
+                lastPosition
+            }.onFailure { error ->
+                _state.update { it.copy(errorMessage = error.message ?: "停止投屏失败") }
             }
-            connectedDeviceId = null
-            _state.update {
-                it.copy(
-                    connectedDevice = null,
-                    isCasting = false,
-                    isPlaying = false,
-                    currentMediaTitle = "",
-                    currentMediaSubtitle = "",
-                    currentMediaImageUrl = "",
-                    currentPositionMs = 0L,
-                    durationMs = 0L,
-                    errorMessage = positionResult.exceptionOrNull()?.message
-                )
-            }
-            lastPosition
-        }.onFailure { error ->
-            _state.update { it.copy(errorMessage = error.message ?: "停止投屏失败") }
         }
     }
 
-    override fun release() {
+    override fun release() = synchronized(deviceLock) {
         devices.clear()
-        connectedDeviceId = null
+        connectedDevice = null
         _state.value = CastState()
     }
 
     private suspend fun sendConnectedAction(
+        action: String,
+        arguments: String,
+        reduce: (CastState) -> CastState
+    ): Result<Unit> = transportMutex.withLock {
+        sendConnectedActionLocked(action, arguments, reduce)
+    }
+
+    private suspend fun sendConnectedActionLocked(
         action: String,
         arguments: String,
         reduce: (CastState) -> CastState
@@ -194,13 +264,12 @@ class DlnaCastController @Inject constructor(
             }
             _state.update(reduce)
         }.onFailure { error ->
+            if (error is CancellationException) throw error
             _state.update { it.copy(errorMessage = error.message ?: "投屏控制失败") }
         }
     }
 
-    private fun connectedDevice(): DlnaDevice? {
-        return connectedDeviceId?.let { devices[it] }
-    }
+    private fun connectedDevice(): DlnaDevice? = synchronized(deviceLock) { connectedDevice }
 
     private suspend fun discoverDevices(timeoutMs: Long): List<DlnaDevice> {
         val locations = linkedSetOf<String>()

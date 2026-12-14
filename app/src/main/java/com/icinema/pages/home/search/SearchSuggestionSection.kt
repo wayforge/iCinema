@@ -3,15 +3,13 @@ package com.icinema.pages.home.search
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -23,15 +21,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import com.icinema.domain.model.Video
-import com.icinema.pages.home.components.PosterCard
+import com.icinema.ui.components.ICinemaMediaRow
+import com.icinema.ui.components.ICinemaSectionHeader
+import com.icinema.ui.components.ICinemaSelectionChip
+import com.icinema.ui.theme.ICinemaDesign
+import com.icinema.ui.theme.pageContentPadding
 
 private enum class HistoryGroup(val title: String, val clearLabel: String, val confirmation: String) {
     Videos("最近打开", "清空最近打开的影片", "清空后将无法恢复，不会影响搜索关键词或观看记录。"),
-    Keywords("最近搜索", "清空搜索历史", "清空后将无法恢复，不会影响最近打开的影片或观看记录。")
+    Keywords("搜索历史", "清空搜索历史", "清空后将无法恢复，不会影响最近打开的影片或观看记录。")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -64,40 +64,45 @@ internal fun SearchSuggestionSection(
         )
     }
 
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(104.dp),
-        contentPadding = PaddingValues(start = 20.dp, top = 12.dp, end = 20.dp, bottom = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        if (recentVideos.isNotEmpty()) {
-            item(key = "videos-title", span = { GridItemSpan(maxLineSpan) }) {
-                HistoryHeader(HistoryGroup.Videos) { clearGroup = HistoryGroup.Videos }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        LazyColumn(
+            contentPadding = PaddingValues(horizontal = pageContentPadding(maxWidth), vertical = ICinemaDesign.spacing.sm),
+            verticalArrangement = Arrangement.spacedBy(ICinemaDesign.spacing.xs)
+        ) {
+            if (recentVideos.isNotEmpty()) {
+                item(key = "videos-title") {
+                    HistoryHeader(HistoryGroup.Videos) { clearGroup = HistoryGroup.Videos }
+                }
+                items(recentVideos, key = { it.id }) { video ->
+                    ICinemaMediaRow(
+                        title = video.name,
+                        subtitle = listOfNotNull(video.year, video.typeName).filter { it.isNotBlank() }
+                            .joinToString(" · ").takeIf { it.isNotBlank() },
+                        imageUrl = video.picThumb?.takeIf { it.isNotBlank() } ?: video.pic,
+                        onClick = { onVideoClick(video.id) }
+                    )
+                }
             }
-            items(recentVideos, key = { it.id }) { video ->
-                PosterCard(video = video, onClick = { onVideoClick(video.id) })
-            }
-        }
-        if (searchHistory.isNotEmpty()) {
-            item(key = "keywords-title", span = { GridItemSpan(maxLineSpan) }) {
-                HistoryHeader(HistoryGroup.Keywords) { clearGroup = HistoryGroup.Keywords }
-            }
-            item(key = "keywords", span = { GridItemSpan(maxLineSpan) }) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    searchHistory.forEach { keyword ->
-                        AssistChip(onClick = { onQuickSearch(keyword) }, label = { Text(keyword) })
+            if (searchHistory.isNotEmpty()) {
+                item(key = "keywords-title") {
+                    HistoryHeader(HistoryGroup.Keywords) { clearGroup = HistoryGroup.Keywords }
+                }
+                item(key = "keywords") {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(ICinemaDesign.spacing.xs)) {
+                        searchHistory.forEach { keyword ->
+                            ICinemaSelectionChip(keyword, false, { onQuickSearch(keyword) })
+                        }
                     }
                 }
             }
-        }
-        if (recentVideos.isEmpty() && searchHistory.isEmpty()) {
-            item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                Text(
-                    text = "输入片名或关键词，找一部想看的影片。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            if (recentVideos.isEmpty() && searchHistory.isEmpty()) {
+                item(key = "empty") {
+                    Text(
+                        text = "输入片名或关键词，找一部想看的影片。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
@@ -110,11 +115,7 @@ private fun HistoryHeader(group: HistoryGroup, onClear: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = group.title,
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.semantics { heading() }
-        )
+        ICinemaSectionHeader(group.title, modifier = Modifier.weight(1f))
         TextButton(
             onClick = onClear,
             modifier = Modifier.semantics { contentDescription = group.clearLabel }

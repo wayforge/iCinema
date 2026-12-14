@@ -1,141 +1,149 @@
 package com.icinema.pages.detail.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.FilterChip
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.icinema.pages.widgets.EpisodePicker
-import com.icinema.pages.widgets.EpisodePickerItem
-import com.icinema.domain.model.PlaySource
 import com.icinema.domain.model.PlayableEpisode
+import com.icinema.domain.model.WatchHistoryItem
+import com.icinema.pages.widgets.*
+import kotlinx.coroutines.flow.first
 
 @Composable
 internal fun DetailPlaybackSection(
-    playSources: List<PlaySource>,
-    onSelectPlaySource: (String) -> Unit,
+    videoId: Long,
     currentSource: String?,
     currentEpisodes: List<PlayableEpisode>,
-    selectedRange: Int,
     selectedEpisode: Int,
-    onSelectRange: (Int) -> Unit,
-    onSelectEpisode: (Int) -> Unit,
+    history: WatchHistoryItem?,
+    browseState: EpisodeBrowseState,
+    onBrowseChange: (EpisodeBrowseState) -> Unit,
+    onPlay: (EpisodeTarget) -> Unit,
     onCopyEpisodeLink: (label: String, url: String) -> Unit,
-    onCastEpisode: (Int) -> Unit,
-    onDownloadEpisode: (Int) -> Unit,
+    onCast: (EpisodeTarget) -> Unit,
+    onDownload: (EpisodeTarget) -> Unit,
+    videoTitle: String? = null,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 0.dp
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            SectionTitle(
-                text = "选集",
-                subtitle = playbackSubtitle(
-                    currentSource = currentSource.takeIf { playSources.size == 1 },
-                    episodeCount = currentEpisodes.size
-                )
-            )
+    val contextKey = "$videoId/$currentSource"
+    val entries = remember(videoId, currentSource, currentEpisodes) {
+        currentEpisodes.map { EpisodeItemUi(EpisodeTarget(videoId, currentSource.orEmpty(), it.index), it.title,
+            canCast = it.isHls, canDownload = it.isHls) }
+    }
+    val targetId = entries.firstOrNull { it.target.episodeIndex == selectedEpisode }?.id
+    val historyId = history?.takeIf { it.videoId == videoId && it.sourceKey == currentSource }
+        ?.let { saved -> entries.firstOrNull { it.target.episodeIndex == saved.episodeIndex }?.id }
+    var pickerContext by remember { mutableStateOf<String?>(null) }
+    val expanded = pickerContext == contextKey
+    var menu by remember { mutableStateOf<EpisodeTarget?>(null) }
+    val fullPickerFocus = remember { FocusRequester() }
+    val sectionFocus = remember { FocusRequester() }
+    val pickerCloseFocus = remember { FocusRequester() }
+    var restoreFocus by remember { mutableStateOf(false) }
+    val stateLabel = when {
+        history == null || historyId == null -> "${entries.size} 集可播放"
+        history.completed && selectedEpisode == history.episodeIndex -> "已看完 · ${history.episodeTitle}"
+        history.completed -> "接着观看 · ${entries.firstOrNull { it.id == targetId }?.displayTitle.orEmpty()}"
+        else -> "上次观看 · ${history.episodeTitle}"
+    }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val columns = episodeColumnCount(maxWidth.value, LocalDensity.current.fontScale, entries.map { it.title })
+        val hasMore = entries.size > columns * 3
+        val previewBounds = episodePreviewBounds(entries.indexOfFirst { it.id == targetId }.coerceAtLeast(0), entries.size, columns)
+        val menuPosition = entries.indexOfFirst { it.target == menu }
+        val menuItem = entries.getOrNull(menuPosition)?.takeIf { expanded || menuPosition in previewBounds }
+        LaunchedEffect(menu, menuItem, pickerContext, expanded) {
+            if (pickerContext != null && !expanded) {
+                pickerContext = null
+                menu = null
+                restoreFocus = true
+            } else if (menu != null && menuItem == null) {
+                menu = null
+                restoreFocus = true
+            }
+        }
 
-            if (playSources.size > 1) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(playSources, key = { _, source -> source.key }) { _, source ->
-                        FilterChip(selected = source.key == currentSource,
-                            onClick = { onSelectPlaySource(source.key) },
-                            label = { Text(source.key) })
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("选集", style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f).semantics { heading() }
+                        .then(if (hasMore) Modifier else Modifier.focusRequester(sectionFocus).focusable()))
+                if (hasMore) {
+                    FilledTonalButton(
+                        onClick = {
+                            fullPickerFocus.requestFocus()
+                            pickerContext = contextKey
+                        },
+                        modifier = Modifier.focusRequester(fullPickerFocus).heightIn(min = 48.dp),
+                        shape = MaterialTheme.shapes.small,
+                        contentPadding = PaddingValues(start = 12.dp, end = 8.dp)
+                    ) {
+                        Text("全部${entries.size}集")
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp))
                     }
                 }
             }
+            Text(if (entries.isEmpty()) "当前视频没有可用播放源" else stateLabel,
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            EpisodePreview(entries, targetId, onPlay, { menu = it }, resumeId = historyId)
+        }
 
-            if (currentEpisodes.isEmpty()) {
-                EmptyPlaybackMessage()
-            } else {
-                val pickerItems = remember(currentEpisodes) {
-                    currentEpisodes.map { episode ->
-                        EpisodePickerItem(
-                            index = episode.index,
-                            title = episode.title,
-                            canCast = true,
-                            canDownload = true
-                        )
-                    }
-                }
-                EpisodePicker(
-                    episodes = pickerItems,
-                    selectedEpisode = selectedEpisode,
-                    selectedRange = selectedRange,
-                    onSelectRange = onSelectRange,
-                    onSelectEpisode = onSelectEpisode,
-                    onCopyEpisodeLink = { index, title ->
-                        val url = currentEpisodes.firstOrNull { it.index == index }?.url.orEmpty()
-                        if (url.isNotBlank()) {
-                            onCopyEpisodeLink(title.ifBlank { "第${index + 1}集" }, url)
-                        }
+        val episodeMenu: @Composable () -> Unit = {
+            if (menuItem != null) {
+                EpisodeActionsDialog(menuItem, { menu = null },
+                    onCopy = {
+                        val episode = currentEpisodes.firstOrNull { it.index == menuItem.target.episodeIndex }
+                        menu = null
+                        if (episode != null) onCopyEpisodeLink(menuItem.displayTitle, episode.url)
                     },
-                    onCastEpisode = onCastEpisode,
-                    onDownloadEpisode = onDownloadEpisode,
-                    infoColumns = 1,
-                    showCastActions = true
-                )
+                    onCast = { menu = null; onCast(menuItem.target) },
+                    onDownload = { menu = null; onDownload(menuItem.target) })
             }
+        }
+        if (expanded) {
+            EpisodePickerModal(onDismiss = {
+                pickerContext = null
+                menu = null
+                restoreFocus = true
+            }, title = "全部选集 · ${entries.size}集", subtitle = videoTitle,
+                closeFocusRequester = pickerCloseFocus) {
+                EpisodePickerContent(entries, contextKey, targetId, browseState, onBrowseChange,
+                    onPlay = { pickerContext = null; onPlay(it) }, onMore = { menu = it }, resumeId = historyId,
+                    statusLabel = stateLabel)
+                if (restoreFocus) RestoreEpisodeFocus(pickerCloseFocus) { restoreFocus = false }
+                episodeMenu()
+            }
+        } else {
+            if (restoreFocus) RestoreEpisodeFocus(if (hasMore) fullPickerFocus else sectionFocus) { restoreFocus = false }
+            episodeMenu()
         }
     }
 }
 
 @Composable
-private fun EmptyPlaybackMessage() {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Filled.LiveTv,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = "当前视频没有可用播放源。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+private fun RestoreEpisodeFocus(requester: FocusRequester, onRestored: () -> Unit) {
+    val windowInfo = LocalWindowInfo.current
+    LaunchedEffect(windowInfo, requester) {
+        // The originating window regains focus asynchronously after a native dialog closes.
+        snapshotFlow { windowInfo.isWindowFocused }.first { it }
+        withFrameNanos { }
+        requester.requestFocus()
+        onRestored()
     }
-}
-
-private fun playbackSubtitle(
-    currentSource: String?,
-    episodeCount: Int
-): String {
-    if (episodeCount <= 0) return "当前视频没有可用播放源"
-    val source = currentSource?.takeIf { it.isNotBlank() }
-    return listOfNotNull(source, "$episodeCount 集可播放").joinToString(" · ")
 }

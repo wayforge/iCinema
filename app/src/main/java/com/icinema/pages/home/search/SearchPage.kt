@@ -1,22 +1,18 @@
 package com.icinema.pages.home.search
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import com.icinema.pages.home.HomeContract
 import com.icinema.pages.home.components.SimpleEmptyState
 import com.icinema.pages.home.components.VideoGrid
+import com.icinema.ui.components.ICinemaSectionHeader
+import com.icinema.ui.components.ICinemaStatusMessage
+import com.icinema.ui.components.ICinemaStatusKind
 
 @Composable
 internal fun SearchPage(
@@ -69,8 +65,10 @@ internal fun SearchPage(
                     onLoadMore = onLoadMore,
                     emptyContent = {
                         SimpleEmptyState(
-                            title = "没有找到相关内容",
-                            subtitle = if (searchState.query.isBlank()) {
+                            title = if (state.isOffline && !searchResults.hasLatestResult) "联网后可搜索影片" else "没有找到相关内容",
+                            subtitle = if (state.isOffline && !searchResults.hasLatestResult) {
+                                "还没有保存的搜索结果，连接网络后再试。"
+                            } else if (searchState.query.isBlank()) {
                                 "换个关键词试试"
                             } else {
                                 "试试缩短关键词，或检查片名是否正确"
@@ -82,25 +80,15 @@ internal fun SearchPage(
                     isOffline = state.isOffline,
                     showErrorInHeader = showSaved,
                     header = {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text("搜索结果", style = MaterialTheme.typography.titleMedium)
-                                if (showSaved) {
-                                    Text(
-                                        if (state.isOffline) "离线 · 显示上次结果" else "显示上次结果 · 暂未更新",
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
-                            }
-                            TextButton(onClick = {
+                        Column {
+                            ICinemaSectionHeader("搜索结果", "返回历史", {
                                 focusManager.clearFocus()
                                 keyboard?.hide()
                                 onClearSearch()
-                            }) { Text("返回历史") }
+                            })
+                            if (showSaved) ICinemaStatusMessage(
+                                if (state.isOffline) ICinemaStatusKind.Offline else ICinemaStatusKind.Cached,
+                                if (state.isOffline) "离线 · 显示上次结果" else "显示上次结果 · 暂未更新")
                         }
                     }
                 )

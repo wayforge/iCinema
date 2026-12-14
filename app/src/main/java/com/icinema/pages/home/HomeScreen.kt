@@ -14,6 +14,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalFocusManager
+import com.icinema.cast.ui.CastMiniControllerHost
 
 @Composable
 fun HomeScreen(
@@ -105,6 +106,7 @@ fun HomeScreen(
         onLoadMoreDiscover = { categoryId ->
             viewModel.handleIntent(HomeContract.UiIntent.LoadMoreDiscoverCategory(categoryId))
         },
-        onLoadMoreSearch = { viewModel.handleIntent(HomeContract.UiIntent.LoadMoreSearch) }
+        onLoadMoreSearch = { viewModel.handleIntent(HomeContract.UiIntent.LoadMoreSearch) },
+        castController = { CastMiniControllerHost() }
     )
 }

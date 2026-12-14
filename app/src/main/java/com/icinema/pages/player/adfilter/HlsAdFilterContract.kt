@@ -4,7 +4,10 @@ object HlsAdFilterContract {
     data class UiState(
         val isLoading: Boolean = false,
         val rules: List<AdRuleItem> = emptyList(),
-        val detectedSegments: List<DetectedSegmentItem> = emptyList()
+        val detectedSegments: List<DetectedSegmentItem> = emptyList(),
+        val saveError: String? = null,
+        val invalidPattern: Boolean = false,
+        val savedRevision: Int = 0
     )
 
     data class AdRuleItem(

@@ -6,11 +6,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,6 +17,10 @@ import com.icinema.domain.model.Category
 import com.icinema.pages.home.HomeContract
 import com.icinema.pages.home.components.SimpleEmptyState
 import com.icinema.pages.home.components.VideoGrid
+import com.icinema.ui.components.ICinemaSectionHeader
+import com.icinema.ui.components.ICinemaStatusKind
+import com.icinema.ui.components.ICinemaStatusMessage
+import com.icinema.ui.theme.ICinemaDesign
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @OptIn(ExperimentalMaterialApi::class)
@@ -105,7 +104,7 @@ internal fun DiscoverPage(
                 showErrorInHeader = showSaved,
                 isOffline = state.isOffline,
                 header = {
-                    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(ICinemaDesign.spacing.pageCompact)) {
                         if (categoryId == null && state.continueWatching.isNotEmpty()) {
                             ResumeWatchingSection(
                                 items = state.continueWatching,
@@ -113,19 +112,12 @@ internal fun DiscoverPage(
                                 onOpenHistory = onOpenHistory
                             )
                         }
-                        Text(
-                            if (categoryId == null) "最近更新" else categoryPages[page]?.name.orEmpty(),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
                         if (showSaved) {
-                            Text(
-                                text = if (state.isOffline) "离线 · 显示上次内容" else "显示上次内容 · 暂未更新",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            ICinemaStatusMessage(
+                                if (state.isOffline) ICinemaStatusKind.Offline else ICinemaStatusKind.Cached,
+                                if (state.isOffline) "离线 · 显示上次内容" else "显示上次内容 · 暂未更新")
                         }
+                        ICinemaSectionHeader(if (categoryId == null) "最近更新" else categoryPages[page]?.name.orEmpty())
                     }
                 }
             )

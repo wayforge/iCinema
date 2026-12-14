@@ -1,14 +1,11 @@
 package com.icinema.pages.home
 
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
@@ -21,9 +18,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusable
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import com.icinema.pages.home.components.HomeBottomNavigation
 import com.icinema.pages.home.components.PageHeader
+import com.icinema.pages.home.components.DownloadHeaderAction
+import com.icinema.ui.components.ICinemaScaffold
+import com.icinema.ui.components.ICinemaIconAction
 import com.icinema.pages.home.discover.DiscoverPage
 import com.icinema.pages.home.mine.MinePage
 import com.icinema.pages.home.search.SearchPage
@@ -54,37 +55,36 @@ internal fun HomeShell(
     onContinueWatchingClick: (Long, String, Int) -> Unit,
     onLoadMoreDiscover: (Int?) -> Unit,
     onLoadMoreSearch: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    castController: @Composable () -> Unit = {}
 ) {
     val tabStateHolder = rememberSaveableStateHolder()
     val searchFocusRequester = remember { FocusRequester() }
+    val searchHeaderFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var focusSearchOnEntry by remember { mutableStateOf(false) }
 
-    Scaffold(
+    ICinemaScaffold(
         topBar = {
             PageHeader(
                 sectionTitle = if (selectedTab == HomeTab.Discover) "iCinema" else selectedTab.label,
+                modifier = if (selectedTab == HomeTab.Search) Modifier.focusRequester(searchHeaderFocus).focusable()
+                    else Modifier,
                 actions = {
                     if (selectedTab == HomeTab.Discover) {
-                        IconButton(onClick = {
+                        ICinemaIconAction("搜索影片", Icons.Outlined.Search, onClick = {
                             focusSearchOnEntry = true
                             onTabSelected(HomeTab.Search)
-                        }) {
-                            Icon(
-                                imageVector = Icons.Outlined.Search,
-                                contentDescription = "搜索影片",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                        })
+                        DownloadHeaderAction(state.downloadActiveCount, state.downloadRunning,
+                            state.downloadProgress, onOpenDownloads)
                     }
                 }
             )
         },
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentWindowInsets = WindowInsets(0),
+        snackbar = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
+            castController()
             HomeBottomNavigation(
                 selectedTab = selectedTab,
                 onTabSelected = { tab ->
@@ -93,7 +93,7 @@ internal fun HomeShell(
                 }
             )
         },
-        modifier = modifier
+        modifier = modifier.imePadding()
     ) { paddingValues ->
         tabStateHolder.SaveableStateProvider(selectedTab.name) {
             when (selectedTab) {
@@ -107,7 +107,7 @@ internal fun HomeShell(
                         onLoadMore = onLoadMoreDiscover,
                         onContinueWatchingClick = onContinueWatchingClick,
                         onOpenHistory = onOpenHistory,
-                        modifier = Modifier.fillMaxSize().padding(paddingValues)
+                        modifier = Modifier.fillMaxSize().padding(paddingValues).consumeWindowInsets(paddingValues)
                     )
                 }
 
@@ -116,7 +116,10 @@ internal fun HomeShell(
                         state = state,
                         searchInputModifier = Modifier.focusRequester(searchFocusRequester),
                         onRetry = onRetrySearch,
-                        onSearch = onSearch,
+                        onSearch = { query ->
+                            searchHeaderFocus.requestFocus()
+                            onSearch(query)
+                        },
                         onSearchInputChange = onSearchInputChange,
                         onQuickSearch = onQuickSearch,
                         onRefresh = onRefreshSearch,
@@ -126,7 +129,7 @@ internal fun HomeShell(
                         onVideoClick = onVideoClick,
                         onSearchResultClick = onSearchResultClick,
                         onLoadMore = onLoadMoreSearch,
-                        modifier = Modifier.fillMaxSize().padding(paddingValues)
+                        modifier = Modifier.fillMaxSize().padding(paddingValues).consumeWindowInsets(paddingValues)
                     )
                     LaunchedEffect(focusSearchOnEntry) {
                         if (focusSearchOnEntry) {
@@ -144,7 +147,7 @@ internal fun HomeShell(
                         onOpenFavorite = onOpenFavorite,
                         onOpenDownloads = onOpenDownloads,
                         onOpenCategoryEditor = onOpenCategoryEditor,
-                        modifier = Modifier.fillMaxSize().padding(paddingValues)
+                        modifier = Modifier.fillMaxSize().padding(paddingValues).consumeWindowInsets(paddingValues)
                     )
                 }
             }

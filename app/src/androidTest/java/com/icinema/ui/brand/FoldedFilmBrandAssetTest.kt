@@ -12,19 +12,68 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.view.ContextThemeWrapper
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.icinema.R
 import com.icinema.pages.home.HomeActivity
+import com.icinema.ui.theme.ICinemaDarkColorScheme
+import com.icinema.ui.theme.ICinemaDesign
+import com.icinema.ui.theme.ICinemaLightColorScheme
+import com.icinema.ui.theme.iCinemaTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class FoldedFilmBrandAssetTest {
+    @get:Rule
+    val compose = createComposeRule()
+
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test
+    fun themeSwitchInstallsMatchingPaletteAndProductTokens() {
+        val dark = mutableStateOf(false)
+        var primary = 0
+        var background = 0
+        var warning = 0
+        var playerCanvas = 0
+        var playerAction = 0
+        var touchMin = 0f
+        compose.setContent {
+            iCinemaTheme(darkTheme = dark.value) {
+                primary = MaterialTheme.colorScheme.primary.toArgb()
+                background = MaterialTheme.colorScheme.background.toArgb()
+                warning = ICinemaDesign.statusColors.warningContainer.toArgb()
+                playerCanvas = ICinemaDesign.playerOverlay.canvas.toArgb()
+                playerAction = ICinemaDesign.playerOverlay.action.toArgb()
+                touchMin = ICinemaDesign.sizes.touchMin.value
+            }
+        }
+        compose.runOnIdle {
+            assertEquals(0xFFA84218.toInt(), primary)
+            assertEquals(0xFFF7F5F0.toInt(), background)
+            assertEquals(0xFFFFF0D8.toInt(), warning)
+            assertEquals(Color.BLACK, playerCanvas)
+            assertEquals(0xFFFFB38A.toInt(), playerAction)
+            assertEquals(48f, touchMin, 0f)
+            dark.value = true
+        }
+        compose.runOnIdle {
+            assertEquals(0xFFFFB38A.toInt(), primary)
+            assertEquals(0xFF111214.toInt(), background)
+            assertEquals(0xFF3B2C15.toInt(), warning)
+            assertEquals(Color.BLACK, playerCanvas)
+            assertEquals(0xFFFFB38A.toInt(), playerAction)
+        }
+    }
 
     @Test
     fun launcherAndSplashBrandDrawablesInflateWithValidBounds() {
@@ -60,9 +109,9 @@ class FoldedFilmBrandAssetTest {
     fun lightBrandMatchesHomePalette() {
         assertBrandPalette(
             nightMode = Configuration.UI_MODE_NIGHT_NO,
-            primary = 0xFF006B57.toInt(),
-            fold = 0xFF0D4F3E.toInt(),
-            background = 0xFFF7F8F5.toInt()
+            primary = 0xFFA84218.toInt(),
+            fold = 0xFF793311.toInt(),
+            background = 0xFFF7F5F0.toInt()
         )
     }
 
@@ -70,9 +119,9 @@ class FoldedFilmBrandAssetTest {
     fun darkBrandMatchesHomePalette() {
         assertBrandPalette(
             nightMode = Configuration.UI_MODE_NIGHT_YES,
-            primary = 0xFF82D5C3.toInt(),
-            fold = 0xFF359582.toInt(),
-            background = 0xFF101715.toInt()
+            primary = 0xFFFFB38A.toInt(),
+            fold = 0xFFCC754B.toInt(),
+            background = 0xFF111214.toInt()
         )
     }
 
@@ -91,6 +140,16 @@ class FoldedFilmBrandAssetTest {
         val configuration = Configuration().apply { uiMode = nightMode }
         val home = context.packageManager.getActivityInfo(ComponentName(context, HomeActivity::class.java), 0)
         val themed = ContextThemeWrapper(context.createConfigurationContext(configuration), home.themeResource)
+        val compose = if (nightMode == Configuration.UI_MODE_NIGHT_YES) {
+            ICinemaDarkColorScheme
+        } else {
+            ICinemaLightColorScheme
+        }
+        assertEquals(primary, compose.primary.toArgb())
+        assertEquals(background, compose.background.toArgb())
+        assertEquals(primary, themed.getColor(R.color.brand_primary))
+        assertEquals(fold, themed.getColor(R.color.brand_fold))
+        assertEquals(background, themed.getColor(R.color.app_window_background))
 
         val launcher = themed.getDrawable(R.mipmap.ic_launcher)!!
         assertColors(launcher, primary, fold, background)

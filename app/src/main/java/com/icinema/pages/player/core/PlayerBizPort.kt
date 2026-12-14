@@ -13,7 +13,15 @@ data class PlaybackProgress(
     val positionMs: Long,
     val durationMs: Long,
     val originalPositionMs: Long? = null
-)
+) {
+    internal fun resumePoint(): PlaybackProgress? {
+        if (positionMs <= 0L) return null
+        val position = if (durationMs > 0L) positionMs.coerceAtMost(durationMs - 1L) else positionMs
+        return if (position > 0L) {
+            copy(positionMs = position, originalPositionMs = originalPositionMs?.takeIf { it >= 0L })
+        } else null
+    }
+}
 
 data class PlayerSettings(
     val playbackSpeed: Float = 1.0f,

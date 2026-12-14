@@ -16,12 +16,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.icinema.ICinemaApp
-import com.icinema.cast.ui.CastMiniControllerHost
 import com.icinema.pages.category.CategoryActivity
 import com.icinema.pages.detail.DetailActivity
 import com.icinema.pages.download.DownloadActivity
@@ -153,13 +150,6 @@ class HomeActivity : ComponentActivity() {
                                 onOpenDownloads = {
                                     DownloadActivity.start(this@HomeActivity)
                                 }
-                            )
-
-                            CastMiniControllerHost(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .align(Alignment.BottomCenter),
-                                bottomPadding = 84.dp
                             )
                         }
                     }

@@ -9,12 +9,13 @@ private const val DEFAULT_PLAYBACK_SPEED = 1.0f
 
 object PlayerContract {
     enum class SheetMode {
-        Sources,
         Episodes,
         CastDevices
     }
 
     enum class DownloadRepair { Needed, Queued, Downloading, Failed, Ready }
+
+    data class PresentedEpisode(val sourceKey: String, val index: Int)
 
     /** High-frequency playback clock — subscribe only where the scrubber/time labels need it. */
     data class ProgressUi(
@@ -53,7 +54,8 @@ object PlayerContract {
         val playerToast: String? = null,
         val playerToastToken: Long = 0L,
         val isOffline: Boolean = false,
-        val downloadRepair: DownloadRepair? = null
+        val downloadRepair: DownloadRepair? = null,
+        val presentedEpisode: PresentedEpisode? = null
     ) {
         val downloadNeedsRepair: Boolean get() = downloadRepair != null
     }
@@ -71,7 +73,7 @@ object PlayerContract {
         data object SeekForward : UiIntent
         data object SeekBackward : UiIntent
         data class SelectSource(val sourceKey: String) : UiIntent
-        data class SelectEpisode(val episodeIndex: Int) : UiIntent
+        data class SelectEpisode(val episodeIndex: Int, val sourceKey: String? = null, val videoId: Long? = null) : UiIntent
         data object PlayNext : UiIntent
         data object PlayPrevious : UiIntent
         data object Retry : UiIntent
@@ -105,6 +107,7 @@ object PlayerContract {
     }
 
     sealed interface Mutation {
+        data class EpisodePresented(val episode: PresentedEpisode?) : Mutation
         data class PreparationChanged(val preparing: Boolean) : Mutation
         data class LoadStarted(
             val videoId: Long,

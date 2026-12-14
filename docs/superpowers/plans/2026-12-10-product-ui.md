@@ -1,6 +1,6 @@
 # iCinema 产品 UI 重设计实施计划
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. 本文供用户另行要求修改 Android 代码后执行；当前任务仅交付设计文档与 HTML 原型。
+> **For agentic workers:** 使用 subagent-driven-development 或 executing-plans，按任务推进并记录验证。用户已于2026-12-11授权将已确认原型完整迁移到Android；不再限于设计交付。
 
 **Goal:** 在保留实际观影能力和用户数据的前提下，把全应用重设计为“银幕灰 × 放映橙”，并形成独立、完整、可复用的产品 UI 系统。
 
@@ -11,6 +11,19 @@
 **Spec:** [产品 UI 总纲](../specs/2026-12-10-product-ui-design.md)、[逐页规范](../../design/icinema/screens.md)、[模块契约](../../design/icinema/ui-system-contract.md)、[HTML 原型](../../design/icinema/prototype.html)。
 
 ## Global Constraints
+
+### 实施前最佳实践校准（2026-12-11）
+
+- 先保留原型信息层级，再用Compose原生语义、可增长布局与真实窗口约束实现；HTML像素不是固定Android高度。详情最新96×144海报、单行轻量播放与紧凑选集优先于旧总纲数值。
+- 完成状态只能来自真实历史数据；若既有状态未提供，沿历史链补只读映射，不凭百分比、文案或当前选中集猜测，不新增数据库字段。
+- 当前分支main为用户指定工作区，按仓库要求只在当前分支修改，不建worktree、不提交。保留既有未跟踪`.DS_Store`。
+- 本机JDK17已存在，但Gradle未自动识别；所有验证用`JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home`及`-Dorg.gradle.java.installations.paths=同路径`，不改构建目标或安装依赖。
+- 已连接实体设备；仪器化测试先检查设备，不清数据、不启动模拟器。真实在线片源/电视的不可用项如实列出。
+- 测试路径校准：FoldedFilmBrandAssetTest是androidTest，不是JVM测试。为颜色与布局补纯JVM断言；设备覆盖负责真实资源与Compose命中/语义。
+- 公共UI只抽取本次消费的原语，合并过短文件，禁止空壳抽象；各阶段未完成不得写成已验收。
+- 只读链路复核确认：DetailViewModel已有completed推进逻辑但UI丢失时间；直接暴露真实恢复信息，不重复写解析器。任意集投屏当前会改选中项且打开菜单提前prepare，需改为不可变pending目标、确认才prepare、独立active目标，避免干扰现有电视媒体。
+- EpisodePickerSupport现有分类仅采样30项且容忍20%长名；改为完整数据判断，确保任何长标题都能完整显示。原范围算法接收列表位置，调用前必须从原index转换。
+- PlayerViewModel现有恢复抛弃30秒内/95%以上未完成记录；与真实completed语义冲突，按有效未完成position恢复（范围钳制），独立回归验证，不更改持久化结构。
 
 - 旧青绿配色不再是设计约束；目标 primary：日间 `#A84218`，夜间 `#FFB38A`；background：日间 `#F7F5F0`，夜间 `#111214`。
 - 保留系统日夜主题、Logo 几何、三个 Tab、现有 Activity 与竖屏 / 横屏方向策略；同步平台品牌颜色，不另建主题入口。
@@ -126,6 +139,7 @@ enum class ICinemaButtonVariant { Standard, Compact }
 - [ ] 先测稀疏index、零源及独立命中：如[0,3,8]第三项主体一次播放8，更多只捕获8、不播放、不写历史；菜单下载/投屏仍携带原sourceKey/8，不改变已有电视媒体。
 - [ ] 96×144dp海报与信息区compact播放 → 两行简介 → 最多三行选集。compact使用48dp低强调胶囊与主色播放圆标，时间同行，无进度保留槽位，移除重复“从头播放”；同字号有无历史下方位置稳定。完整简介用弹层。
 - [ ] 从既有历史链映射源/index/position/completed；未完继续、已完优先下一有效条目、末集不循环；不改数据库或凭百分比猜完成。
+- [ ] 所有菜单目标捕获videoId/sourceKey/index，不靠后续可变selected值；投屏取消/切换影片时丢弃过期准备结果。成功投屏保留独立active身份供广告跳过，不从已关闭的pending目标回退到本机选中集。
 - [ ] 取消详情切源UI，沿用过滤后video.playSources和既有恢复结果；零条禁用。播放器原选源保留，不把多源误当只有一条。
 - [ ] 共享EpisodePicker内容：单集行/少量网格/长名列表，主体和⋮各48dp以上；长列表三行预览+全部入口。复用范围helper与Lazy稳定key，首次续看50附近，首/末/续看导航，同上下文关闭重开保留浏览。
 - [ ] 共享内容分别装进竖屏近全屏Sheet/横屏右侧面板；菜单、焦点、滚动和新播放目标重定位规则按交接测试。360dp/2.0和短横屏关闭、末集、更多均可达。
@@ -156,9 +170,12 @@ enum class ICinemaButtonVariant { Standard, Compact }
 - [ ] 控制、设置、续播提示在短横屏和 2.0 字号下不重叠；48dp 时间轴命中区；设置可滚动。不要把 progress 合并进 chrome。
 - [ ] 增加播放器直接“选集”入口，设置内保留选源/选集；到现有PlayerSheetHost接共享内容与横屏侧壳。同集不重置进度，新集即切换并收起。保留广告过滤Activity入口并测试确实可达。
 - [ ] 投屏设备面板、mini controller 统一样式，仍依据真实 CastState；普通模态跟随系统主题。
+- [ ] HomeActivity现有CastMiniControllerHost浮在HomeScreen外且固定bottom84dp，可能遮挡列表/键盘。将真实CastState控制器放入HomeShell占位布局（bottom slot或Column），不重复系统/IME inset，回归末行和搜索键盘可达。
 - [ ] 编译；运行相关 PlayerReducerTest / 播放回归。设备上分别检查浅深主题、白色视频、字幕、拖拽、恢复前台、离线、下载任务打开与真实投屏可用条件；缺真实电视则注明未验证。
 
 ## Task 7：模块自说明、迁移收口与验收
+
+已知启动兼容性补充：当前lint发现NotificationHelper.createChannel在Application无条件调用API26，minSdk24可能启动崩溃；notifyUpdate缺API33权限检查且无权限声明，当前未被业务调用。添加版本guard和安全拒绝路径，不增加权限/通知功能。themes.xml的windowLightNavigationBar移动到v27资源，保持旧版本安全。补测试、验证lint对应错误消失；禁止借此清理其他无关警告。
 
 **Files:** 创建 `app/src/main/java/com/icinema/ui/README.md`；更新组件 catalog；新增实施验收记录到 `docs/acceptance/`（不得覆盖本轮设计验收报告）。仅删除确认无引用且属于本次迁移的重复样式定义。
 

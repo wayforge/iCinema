@@ -16,12 +16,17 @@ data class CastMedia(
     val imageUrl: String = "",
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val contentType: String = HLS_CONTENT_TYPE
+    val contentType: String = HLS_CONTENT_TYPE,
+    val sessionId: CastSessionId? = null,
+    val playWhenReady: Boolean = true
 ) {
     companion object {
         const val HLS_CONTENT_TYPE = "application/vnd.apple.mpegurl"
     }
 }
+
+/** A remote media commit, distinct even when the same URL and title are cast again. */
+class CastSessionId
 
 data class CastState(
     val isSearching: Boolean = false,
@@ -35,7 +40,8 @@ data class CastState(
     val currentMediaImageUrl: String = "",
     val currentPositionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val mediaSessionId: CastSessionId? = null
 )
 
 interface CastController {
@@ -49,11 +55,34 @@ interface CastController {
 
     suspend fun pause(): Result<Unit>
 
+    suspend fun setPlaying(playing: Boolean, expectedSession: CastSessionId?): Result<Unit> {
+        val current = state.value
+        if (!current.isCasting || current.mediaSessionId !== expectedSession) {
+            return Result.failure(IllegalStateException("投屏媒体已切换"))
+        }
+        return if (playing) play() else pause()
+    }
+
     suspend fun seekTo(positionMs: Long): Result<Unit>
+
+    suspend fun seekTo(positionMs: Long, expectedSession: CastSessionId?): Result<Unit> {
+        val current = state.value
+        if (!current.isCasting || current.mediaSessionId !== expectedSession) {
+            return Result.failure(IllegalStateException("投屏媒体已切换"))
+        }
+        return seekTo(positionMs)
+    }
 
     suspend fun refreshPlaybackPosition(): Result<Unit>
 
     suspend fun stopCasting(): Result<Long?>
+
+    suspend fun stopCasting(expectedSession: CastSessionId?): Result<Long?> {
+        if (state.value.mediaSessionId !== expectedSession) {
+            return Result.failure(IllegalStateException("投屏媒体已切换"))
+        }
+        return stopCasting()
+    }
 
     fun release()
 }

@@ -26,7 +26,9 @@ data class PlayerChromeUi(
     val playerToast: String? = null,
     val playerToastToken: Long = 0L,
     val isOffline: Boolean = false,
-    val downloadRepair: PlayerContract.DownloadRepair? = null
+    val downloadRepair: PlayerContract.DownloadRepair? = null,
+    val canPlayPrevious: Boolean = false,
+    val canPlayNext: Boolean = false
 )
 
 fun PlayerContract.UiState.toChromeUi(): PlayerChromeUi {
@@ -48,6 +50,9 @@ fun PlayerContract.UiState.toChromeUi(): PlayerChromeUi {
         playerToast = playerToast,
         playerToastToken = playerToastToken,
         isOffline = isOffline,
-        downloadRepair = downloadRepair
+        downloadRepair = downloadRepair,
+        canPlayPrevious = playSources.firstOrNull { it.key == selectedSourceKey }
+            ?.episodes?.any { it.index < selectedEpisodeIndex } == true,
+        canPlayNext = canPlayNext
     )
 }

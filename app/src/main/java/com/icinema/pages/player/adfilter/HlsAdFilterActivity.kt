@@ -8,20 +8,21 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,7 +34,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,14 +44,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.icinema.pages.widgets.LibraryTopBar
+import com.icinema.ui.components.ICinemaSectionHeader
 import com.icinema.ui.theme.enableICinemaEdgeToEdge
 import com.icinema.ui.theme.iCinemaTheme
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 @AndroidEntryPoint
 class HlsAdFilterActivity : ComponentActivity() {
@@ -67,9 +70,7 @@ class HlsAdFilterActivity : ComponentActivity() {
         setContent {
             iCinemaTheme {
                 Surface(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .navigationBarsPadding(),
+                    modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
                     HlsAdFilterScreen(
@@ -85,7 +86,6 @@ class HlsAdFilterActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HlsAdFilterScreen(
     viewModel: HlsAdFilterViewModel,
@@ -94,19 +94,19 @@ private fun HlsAdFilterScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    var showClearConfirm by remember { mutableStateOf(false) }
-    var showRuleEditor by remember { mutableStateOf(false) }
-    var editingRule by remember { mutableStateOf<HlsAdFilterContract.AdRuleItem?>(null) }
-    var validatingRule by remember { mutableStateOf<HlsAdFilterContract.AdRuleItem?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.handleIntent(HlsAdFilterContract.UiIntent.Load)
     }
 
     LaunchedEffect(viewModel) {
+        var messageJob: Job? = null
         viewModel.uiEffect.collect { effect ->
             when (effect) {
-                is HlsAdFilterContract.UiEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
+                is HlsAdFilterContract.UiEffect.ShowMessage -> {
+                    messageJob?.cancel()
+                    messageJob = launch { snackbarHostState.showSnackbar(effect.message) }
+                }
                 is HlsAdFilterContract.UiEffect.OpenPreview -> {
                     onOpenPreview(effect.playlistUrl, effect.segmentUrl, effect.title)
                 }
@@ -114,15 +114,49 @@ private fun HlsAdFilterScreen(
         }
     }
 
+    HlsAdFilterPage(state, onBack, viewModel::handleIntent, snackbarHostState)
+}
+
+@Composable
+internal fun HlsAdFilterPage(
+    state: HlsAdFilterContract.UiState,
+    onBack: () -> Unit,
+    onIntent: (HlsAdFilterContract.UiIntent) -> Unit,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() }
+) {
+    var showClearConfirm by rememberSaveable { mutableStateOf(false) }
+    var showRuleEditor by rememberSaveable { mutableStateOf(false) }
+    var editingRuleId by rememberSaveable { mutableStateOf<String?>(null) }
+    var validatingRule by remember { mutableStateOf<HlsAdFilterContract.AdRuleItem?>(null) }
+    var pendingDelete by remember { mutableStateOf<HlsAdFilterContract.AdRuleItem?>(null) }
+    var editorRevision by rememberSaveable { mutableStateOf(state.savedRevision) }
+    var attemptedSave by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.savedRevision) {
+        if (showRuleEditor && state.savedRevision > editorRevision) showRuleEditor = false
+    }
+
+    pendingDelete?.let { rule ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("删除这条广告规则？") },
+            text = { Text("将删除「${rule.title}」，其他规则不受影响。") },
+            confirmButton = { TextButton(onClick = {
+                pendingDelete = null
+                onIntent(HlsAdFilterContract.UiIntent.DeleteRule(rule.id))
+            }) { Text("删除") } },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } }
+        )
+    }
+
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             title = { Text("清空广告规则") },
-            text = { Text("确认清空全部本地广告过滤规则吗？") },
+            text = { Text("将清空全部本地广告过滤规则和最近识别记录。此操作不可恢复。") },
             confirmButton = {
                 TextButton(onClick = {
                     showClearConfirm = false
-                    viewModel.handleIntent(HlsAdFilterContract.UiIntent.ClearAll)
+                    onIntent(HlsAdFilterContract.UiIntent.ClearAll)
                 }) { Text("清空") }
             },
             dismissButton = {
@@ -131,12 +165,17 @@ private fun HlsAdFilterScreen(
         )
     }
 
-    if (showRuleEditor) {
+    val editingRule = state.rules.firstOrNull { it.id == editingRuleId }
+    if (showRuleEditor && (editingRuleId == null || editingRule != null)) {
         HlsAdRuleEditorDialog(
             rule = editingRule,
+            saveError = state.saveError.takeIf { attemptedSave },
+            invalidPattern = attemptedSave && state.invalidPattern,
             onDismiss = { showRuleEditor = false },
             onSave = { playlistUrl, segmentUrl, urlPattern ->
-                viewModel.handleIntent(
+                attemptedSave = true
+                editorRevision = state.savedRevision
+                onIntent(
                     HlsAdFilterContract.UiIntent.SaveRule(
                         ruleId = editingRule?.id,
                         playlistUrl = playlistUrl,
@@ -144,7 +183,6 @@ private fun HlsAdFilterScreen(
                         urlPattern = urlPattern
                     )
                 )
-                showRuleEditor = false
             }
         )
     }
@@ -154,7 +192,7 @@ private fun HlsAdFilterScreen(
             rule = rule,
             onDismiss = { validatingRule = null },
             onValidate = { playlistUrl, segmentUrl ->
-                viewModel.handleIntent(
+                onIntent(
                     HlsAdFilterContract.UiIntent.ValidateRule(
                         ruleId = rule.id,
                         playlistUrl = playlistUrl,
@@ -168,16 +206,14 @@ private fun HlsAdFilterScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("广告过滤") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
+            LibraryTopBar(
+                title = "广告过滤",
+                onBack = onBack,
                 actions = {
                     TextButton(onClick = {
-                        editingRule = null
+                        editingRuleId = null
+                        attemptedSave = false
+                        editorRevision = state.savedRevision
                         showRuleEditor = true
                     }) {
                         Text("新增")
@@ -194,21 +230,23 @@ private fun HlsAdFilterScreen(
     ) { paddingValues ->
         HlsAdFilterContent(
             state = state,
-            onPreview = { viewModel.handleIntent(HlsAdFilterContract.UiIntent.PreviewRule(it)) },
+            onPreview = { onIntent(HlsAdFilterContract.UiIntent.PreviewRule(it)) },
             onEdit = { rule ->
-                editingRule = rule
+                editingRuleId = rule.id
+                attemptedSave = false
+                editorRevision = state.savedRevision
                 showRuleEditor = true
             },
             onValidate = { validatingRule = it },
             onPreviewDetectedSegment = {
-                viewModel.handleIntent(HlsAdFilterContract.UiIntent.PreviewDetectedSegment(it))
+                onIntent(HlsAdFilterContract.UiIntent.PreviewDetectedSegment(it))
             },
             onSetEnabled = { ruleId, enabled ->
-                viewModel.handleIntent(
+                onIntent(
                     HlsAdFilterContract.UiIntent.SetRuleEnabled(ruleId, enabled)
                 )
             },
-            onDelete = { viewModel.handleIntent(HlsAdFilterContract.UiIntent.DeleteRule(it)) },
+            onDelete = { id -> pendingDelete = state.rules.firstOrNull { it.id == id } },
             modifier = Modifier.padding(paddingValues)
         )
     }
@@ -228,7 +266,7 @@ private fun HlsAdFilterContent(
     if (state.rules.isEmpty() && state.detectedSegments.isEmpty()) {
         Column(
             modifier = modifier
-                .fillMaxSize()
+                .fillMaxSize().verticalScroll(rememberScrollState())
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
@@ -253,7 +291,7 @@ private fun HlsAdFilterContent(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
@@ -278,12 +316,7 @@ private fun HlsAdFilterContent(
         }
         if (state.rules.isNotEmpty()) {
             item {
-                Text(
-                    text = "广告规则",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-                )
+                ICinemaSectionHeader("广告规则")
             }
         }
         items(state.rules, key = { it.id }) { item ->
@@ -309,6 +342,7 @@ private fun DetectedSegmentsSectionHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(onClick = onToggle)
             .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -336,7 +370,7 @@ private fun DetectedSegmentsSectionHeader(
 
 @Composable
 private fun BuiltInAdFilterRulesCard(modifier: Modifier = Modifier) {
-    Card(modifier = modifier.fillMaxWidth()) {
+    Surface(modifier = modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large) {
         Column(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -363,7 +397,7 @@ private fun DetectedAdSegmentCard(
     onPreview: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(modifier = modifier.fillMaxWidth()) {
+    Surface(modifier = modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium) {
         Column(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -376,15 +410,11 @@ private fun DetectedAdSegmentCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         text = item.subtitle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -397,8 +427,6 @@ private fun DetectedAdSegmentCard(
             }
             Text(
                 text = item.matchText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -421,6 +449,7 @@ private fun DetectedAdSegmentCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HlsAdRuleCard(
     item: HlsAdFilterContract.AdRuleItem,
@@ -436,7 +465,7 @@ private fun HlsAdRuleCard(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-    Card(modifier = modifier.fillMaxWidth()) {
+    Surface(modifier = modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium) {
         Column(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -449,8 +478,6 @@ private fun HlsAdRuleCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = if (item.enabled) {
@@ -461,8 +488,6 @@ private fun HlsAdRuleCard(
                     )
                     Text(
                         text = item.subtitle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -480,10 +505,9 @@ private fun HlsAdRuleCard(
                 }
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = listOfNotNull(
@@ -505,8 +529,6 @@ private fun HlsAdRuleCard(
 
             Text(
                 text = item.matchText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -521,7 +543,7 @@ private fun HlsAdRuleCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = onEdit) {
                     Text("编辑")
                 }
@@ -542,18 +564,26 @@ private fun HlsAdRuleCard(
 @Composable
 private fun HlsAdRuleEditorDialog(
     rule: HlsAdFilterContract.AdRuleItem?,
+    saveError: String?,
+    invalidPattern: Boolean,
     onDismiss: () -> Unit,
     onSave: (playlistUrl: String, segmentUrl: String, urlPattern: String?) -> Unit
 ) {
-    var playlistUrl by remember(rule?.id) { mutableStateOf(rule?.playlistUrl.orEmpty()) }
-    var segmentUrl by remember(rule?.id) { mutableStateOf(rule?.segmentUrl.orEmpty()) }
-    var urlPattern by remember(rule?.id) { mutableStateOf(rule?.urlPattern.orEmpty()) }
+    var playlistUrl by rememberSaveable(rule?.id) { mutableStateOf(rule?.playlistUrl.orEmpty()) }
+    var segmentUrl by rememberSaveable(rule?.id) { mutableStateOf(rule?.segmentUrl.orEmpty()) }
+    var urlPattern by rememberSaveable(rule?.id) { mutableStateOf(rule?.urlPattern.orEmpty()) }
+    var submitted by rememberSaveable(rule?.id) { mutableStateOf(false) }
+    var submittedPattern by rememberSaveable(rule?.id) { mutableStateOf<String?>(null) }
+    val playlistError = submitted && playlistUrl.isBlank()
+    val segmentError = submitted && segmentUrl.isBlank()
+    val patternError = invalidPattern && submittedPattern == urlPattern
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (rule == null) "新增广告规则" else "编辑广告规则") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Text(
                     text = "标记时优先保存内容指纹；只有能准确定位当前分片时，才会按此时间轴跳过。",
                     style = MaterialTheme.typography.bodySmall,
@@ -563,28 +593,40 @@ private fun HlsAdRuleEditorDialog(
                     value = playlistUrl,
                     onValueChange = { playlistUrl = it },
                     label = { Text("播放清单 URL") },
-                    singleLine = true,
+                    isError = playlistError,
+                    supportingText = { if (playlistError) Text("请输入播放清单地址") },
+                    minLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = segmentUrl,
                     onValueChange = { segmentUrl = it },
                     label = { Text("广告片段 URL") },
-                    singleLine = true,
+                    isError = segmentError,
+                    supportingText = { if (segmentError) Text("请输入广告片段地址") },
+                    minLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = urlPattern,
                     onValueChange = { urlPattern = it },
                     label = { Text("同类片段正则（可选）") },
-                    supportingText = { Text("留空时按片段完整 URL、忽略查询参数或文件名匹配") },
+                    isError = patternError,
+                    supportingText = {
+                        Text(if (patternError) "正则格式不正确，请检查括号或转义字符。"
+                        else "留空时按片段完整 URL、忽略查询参数或文件名匹配")
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                onSave(playlistUrl, segmentUrl, urlPattern.takeIf { it.isNotBlank() })
+                submitted = true
+                if (playlistUrl.isNotBlank() && segmentUrl.isNotBlank()) {
+                    submittedPattern = urlPattern
+                    onSave(playlistUrl, segmentUrl, urlPattern.takeIf { it.isNotBlank() })
+                }
             }) {
                 Text("保存")
             }
@@ -608,7 +650,7 @@ private fun HlsAdRuleValidationDialog(
         onDismissRequest = onDismiss,
         title = { Text("校验广告规则") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "校验这组 URL 是否会命中播放层识别规则。",
                     style = MaterialTheme.typography.bodySmall,

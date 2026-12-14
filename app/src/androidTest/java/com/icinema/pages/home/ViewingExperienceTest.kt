@@ -29,11 +29,25 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import com.icinema.pages.home.discover.ResumeWatchingSection
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
+import androidx.compose.ui.semantics.Role
+import com.icinema.domain.model.Category
+import org.junit.Assert.assertTrue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.TextUnit
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.icinema.domain.model.Video
 import com.icinema.domain.model.WatchHistoryItem
@@ -54,6 +68,177 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ViewingExperienceTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun homeSectionHeadingsUseTwentySpEditorialHierarchy() {
+        showHome(HomeContract.UiState(continueWatching = listOf(history)))
+        compose.onNodeWithText("继续观看").performScrollTo()
+        assertRenderedFontSize("继续观看", 20.sp)
+        compose.onNodeWithText("最近更新").performScrollTo()
+        assertRenderedFontSize("最近更新", 20.sp)
+    }
+
+    @Test
+    fun compactLargeTextBrandUsesTwentyFourSpAndKeepsHeaderActionsReachable() {
+        var downloadsOpened = false
+        showHome(compactDark = true, onDownloads = { downloadsOpened = true })
+        assertRenderedFontSize("iCinema", 24.sp)
+        compose.onNodeWithContentDescription("搜索影片").assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithContentDescription("下载管理").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertTrue(downloadsOpened) }
+    }
+
+    private fun assertRenderedFontSize(text: String, expected: TextUnit) {
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(text).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertTrue("No rendered text layout for $text", layouts.isNotEmpty())
+        layouts.forEach { assertEquals("Rendered font size for $text", expected, it.layoutInput.style.fontSize) }
+    }
+
+    @Test
+    fun ordinaryHomePosterOpensDetailsWithoutResuming() {
+        var opened: Long? = null
+        showHome(HomeContract.UiState(discoverStates = mapOf(null to
+            HomeContract.VideoSectionState(videos = listOf(video)))),
+            onVideo = { opened = it }, onContinue = { _, _, _ -> error("Poster resumed playback") })
+        compose.onNodeWithText(video.name).performClick()
+        compose.runOnIdle { assertEquals(video.id, opened) }
+    }
+
+    @Test
+    fun shortestCategoryHasAFullTouchTarget() {
+        showHome(HomeContract.UiState(visibleCategories = listOf(Category(7, "电影", null))))
+        compose.onNode(hasText("全部") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun resumeUsesKnownProgressButNeverFabricatesUnknownDuration() {
+        var known by mutableStateOf(true)
+        compose.setContent {
+            iCinemaTheme {
+                ResumeWatchingSection(listOf(if (known) history else history.copy(durationMs = 0)),
+                    { _, _, _ -> }, {})
+            }
+        }
+        compose.onNodeWithText("已看 50%").assertIsDisplayed()
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo,
+            androidx.compose.ui.semantics.ProgressBarRangeInfo(.5f, 0f..1f))).assertExists()
+        compose.runOnIdle { known = false }
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).assertDoesNotExist()
+        compose.onNodeWithText("已看 0%").assertDoesNotExist()
+    }
+
+    @Test
+    fun longPosterTitleIsNotEllipsizedAtDoubleTextScale() {
+        val title = "在世界尽头等待放映的漫长故事与完整片名"
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, 2f)) {
+                iCinemaTheme {
+                    Box(Modifier.width(320.dp)) {
+                        VideoGrid(listOf(video.copy(name = title)), false, false, false,
+                            false, null, false, null, null, {}, {}, {})
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText(title).performScrollTo()
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(title).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertTrue(layouts.isNotEmpty())
+        assertTrue(layouts.all { layout -> !layout.didOverflowHeight && (0 until layout.lineCount).none { layout.isLineEllipsized(it) } })
+    }
+
+    @Test
+    fun categoryUsesSelectedTabSemanticsAndKeepsItsFullName() {
+        showHome(HomeContract.UiState(visibleCategories = listOf(Category(7, "电影与长篇纪录片", null)), selectedCategoryId = 7))
+        compose.onNode(hasText("电影与长篇纪录片") and
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)).assertIsSelected()
+    }
+
+    @Test
+    fun compactGridUsesActualWidthAndSixteenDpGutters() {
+        compose.setContent {
+            iCinemaTheme {
+                Box(Modifier.width(320.dp)) {
+                    VideoGrid(listOf(video, video.copy(id = 43, name = "另一部")), false, false, false,
+                        false, null, false, null, null, {}, {}, {})
+                }
+            }
+        }
+        compose.onNodeWithText(video.name).assertLeftPositionInRootIsEqualTo(16.dp)
+        val first = compose.onNodeWithText(video.name).fetchSemanticsNode().boundsInRoot
+        val second = compose.onNodeWithText("另一部").fetchSemanticsNode().boundsInRoot
+        assertEquals(first.top, second.top, 1f)
+    }
+
+    @Test
+    fun largeTextGridReducesColumnsRatherThanShrinkingPosters() {
+        compose.setContent {
+            CompactDarkTheme {
+                VideoGrid(listOf(video, video.copy(id = 43, name = "另一部")), false, false, false,
+                    false, null, false, null, null, {}, {}, {})
+            }
+        }
+        val first = compose.onNodeWithText(video.name).fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText("另一部").performScrollTo()
+        val second = compose.onNodeWithText("另一部").fetchSemanticsNode().boundsInRoot
+        assertEquals(first.left, second.left, 1f)
+    }
+
+    @Test
+    fun homeHeaderRetainsDownloadEntry() {
+        var opened = false
+        showHome(onDownloads = { opened = true })
+        compose.onNodeWithContentDescription("下载管理").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertTrue(opened) }
+    }
+
+    @Test
+    fun cachedRefreshFailureKeepsMovieAndRecoveryVisible() {
+        var opened: Long? = null
+        showHome(HomeContract.UiState(discoverStates = mapOf(null to HomeContract.VideoSectionState(
+            videos = listOf(video), hasLatestResult = true, showingPreviousLatestVideos = true,
+            error = "更新失败"))), onVideo = { opened = it })
+        compose.onNodeWithText("显示上次内容 · 暂未更新").assertIsDisplayed()
+        compose.onNodeWithText("重试").assertIsDisplayed()
+        compose.onNodeWithText(video.name).performClick()
+        compose.runOnIdle { assertEquals(video.id, opened) }
+    }
+
+    @Test
+    fun offlineSearchWithoutSnapshotExplainsConnectionInsteadOfNoMatches() {
+        showHome(HomeContract.UiState(isOffline = true, searchState = HomeContract.SearchSectionState(
+            input = "星际", query = "星际", hasSearched = true)), initialTab = HomeTab.Search)
+        compose.onNodeWithText("联网后可搜索影片").assertIsDisplayed()
+        compose.onNodeWithText("没有找到相关内容").assertDoesNotExist()
+        compose.onNodeWithText("重试").assertDoesNotExist()
+    }
+
+    @Test
+    fun editingInputDoesNotReplaceCommittedResultsAndImeSubmitsOnce() {
+        val submitted = mutableListOf<String>()
+        showHome(HomeContract.UiState(searchState = HomeContract.SearchSectionState(
+            input = "旧词", query = "旧词", hasSearched = true,
+            results = HomeContract.VideoSectionState(videos = listOf(video)))),
+            initialTab = HomeTab.Search, onSearch = { submitted += it })
+        compose.onNodeWithContentDescription("搜索关键词").performTextReplacement("新词")
+        compose.onNodeWithText(video.name).assertIsDisplayed()
+        compose.runOnIdle { assertTrue(submitted.isEmpty()) }
+        compose.onNodeWithContentDescription("搜索关键词").performImeAction()
+        compose.runOnIdle { assertEquals(listOf("新词"), submitted) }
+    }
+
+    @Test
+    fun libraryCategoryEntryRemainsReachableOffline() {
+        var opened = false
+        showHome(HomeContract.UiState(isOffline = true), initialTab = HomeTab.Mine,
+            onCategoryEditor = { opened = true })
+        compose.onNodeWithText("首页分类").performScrollTo().performClick()
+        compose.runOnIdle { assertTrue(opened) }
+    }
 
     @Test
     fun switchingTabsRestoresTheBrowsingPosition() {
@@ -133,9 +318,9 @@ class ViewingExperienceTest {
                 )
             }
         }
-        compose.onNodeWithContentDescription("投屏 20241231").performScrollTo()
+        compose.onNodeWithContentDescription("20241231更多").performScrollTo()
             .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
-        compose.onNodeWithContentDescription("下载 20241231")
+        compose.onNodeWithContentDescription("播放20241231")
             .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
     }
 
@@ -174,7 +359,7 @@ class ViewingExperienceTest {
         }
         compose.onNodeWithText("立即播放").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("展开简介").performScrollTo().performClick()
-        compose.onNodeWithText("收起简介").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("关闭简介").assertIsDisplayed()
     }
 
     @Test
@@ -248,8 +433,8 @@ class ViewingExperienceTest {
         compose.onNodeWithText("搜索影片").assertDoesNotExist()
         compose.onNodeWithContentDescription("搜索影片").performClick()
         compose.onNodeWithText("输入片名或关键词，找一部想看的影片。").assertIsDisplayed()
-        compose.onNodeWithContentDescription("搜索关键词").assertIsFocused().performTextInput("三体")
-        compose.onNodeWithContentDescription("提交搜索").performClick()
+        compose.onNodeWithContentDescription("搜索关键词").assertIsFocused().performTextReplacement("三体")
+        compose.onNodeWithContentDescription("提交搜索").performTouchInput { click() }
         compose.onNodeWithContentDescription("搜索关键词").assertIsNotFocused()
         compose.runOnIdle { assertEquals("三体", submitted) }
 
@@ -367,12 +552,32 @@ class ViewingExperienceTest {
         compose.setContent {
             iCinemaTheme {
                 DetailContent(
-                    state = DetailContract.UiState(video = video, selectedPlaySource = "source-a", hasPlaybackHistory = true),
+                    state = DetailContract.UiState(video = video, selectedPlaySource = "source-a", hasPlaybackHistory = true,
+                        playbackHistory = com.icinema.domain.model.WatchHistoryItem(
+                            1, video.id, video.name, "", "source-a", 0, "第1集", 7_000, 60_000, 12, false
+                        )),
                     onBackClick = {}, onIntent = {}, onOpenPlayer = { _, _ -> }
                 )
             }
         }
-        compose.onNodeWithText("继续播放").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("续播第1集").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun detailWithUnavailableHistoryOffersFallbackWithoutClaimingResume() {
+        compose.setContent {
+            iCinemaTheme {
+                DetailContent(
+                    state = DetailContract.UiState(video = video, selectedPlaySource = "source-a", hasPlaybackHistory = true,
+                        restoredByFallback = true, playbackHistory = com.icinema.domain.model.WatchHistoryItem(
+                            1, video.id, video.name, "", "removed-source", 0, "第1集", 7_000, 60_000, 12, false
+                        )),
+                    onBackClick = {}, onIntent = {}, onOpenPlayer = { _, _ -> }
+                )
+            }
+        }
+        compose.onNodeWithText("立即播放").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("续播第1集").assertDoesNotExist()
     }
 
     @Test
@@ -399,6 +604,7 @@ class ViewingExperienceTest {
         onClearHistory: () -> Unit = {},
         onVideo: (Long) -> Unit = {},
         onSearchResult: (Long) -> Unit = {},
+        onCategoryEditor: () -> Unit = {},
         compactDark: Boolean = false
     ) {
         compose.setContent {
@@ -415,7 +621,7 @@ class ViewingExperienceTest {
                     onSearchInputChange = { ui = ui.copy(searchState = ui.searchState.copy(input = it)) },
                     onQuickSearch = onSearch, onClearSearch = {}, onClearSearchHistory = onClearHistory,
                     onClearRecentSearchVideos = { ui = ui.copy(recentSearchVideos = emptyList()) },
-                    onOpenCategoryEditor = {}, onOpenHistory = onHistory, onOpenFavorite = onFavorite,
+                    onOpenCategoryEditor = onCategoryEditor, onOpenHistory = onHistory, onOpenFavorite = onFavorite,
                     onOpenDownloads = onDownloads,
                     onContinueWatchingClick = onContinue,
                     onLoadMoreDiscover = {}, onLoadMoreSearch = {}

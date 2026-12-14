@@ -1,6 +1,6 @@
 # iCinema 产品 UI 设计总纲
 
-日期：2026-12-10。状态：设计交付，待用户另行发起代码实施；未经设备视觉验收。
+日期：2026-12-10，实施授权更新2026-12-11。状态：用户已授权按已确认原型实施；设备视觉验收以实施记录为准。
 
 配套：[交接入口](../../design/icinema/README.md) · [逐页规范](../../design/icinema/screens.md) · [UI 模块契约](../../design/icinema/ui-system-contract.md) · [实施计划](../plans/2026-12-10-product-ui.md)。
 

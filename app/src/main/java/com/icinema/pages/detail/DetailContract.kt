@@ -2,6 +2,8 @@ package com.icinema.pages.detail
 
 import com.icinema.cast.CastState
 import com.icinema.domain.model.Video
+import com.icinema.domain.model.WatchHistoryItem
+import com.icinema.pages.widgets.EpisodeTarget
 
 object DetailContract {
     data class UiState(
@@ -14,11 +16,13 @@ object DetailContract {
         val selectedRange: Int = 0,
         val isFavorite: Boolean = false,
         val hasPlaybackHistory: Boolean = false,
+        val playbackHistory: WatchHistoryItem? = null,
         val restoredByFallback: Boolean = false,
         val castState: CastState = CastState(),
         val isCastSheetVisible: Boolean = false,
         val pendingCastSourceKey: String? = null,
         val pendingCastEpisodeIndex: Int? = null,
+        val pendingCastTarget: EpisodeTarget? = null,
         val isOffline: Boolean = false,
         val showingSavedDetails: Boolean = false
     )
@@ -32,7 +36,8 @@ object DetailContract {
         data class SelectEpisode(val episode: Int) : UiIntent
         data class OpenCastFlow(
             val sourceKey: String,
-            val episodeIndex: Int
+            val episodeIndex: Int,
+            val videoId: Long? = null
         ) : UiIntent
 
         data object DismissCastFlow : UiIntent
@@ -42,7 +47,7 @@ object DetailContract {
         data object StopCasting : UiIntent
         data object ToggleFavorite : UiIntent
         data object ClearVideo : UiIntent
-        data class DownloadEpisode(val episodeIndex: Int) : UiIntent
+        data class DownloadEpisode(val episodeIndex: Int, val sourceKey: String? = null, val videoId: Long? = null) : UiIntent
     }
 
     sealed interface UiEffect {
@@ -60,7 +65,8 @@ object DetailContract {
             val isFavorite: Boolean,
             val hasPlaybackHistory: Boolean,
             val restoredByFallback: Boolean,
-            val fromCache: Boolean = false
+            val fromCache: Boolean = false,
+            val playbackHistory: WatchHistoryItem? = null
         ) : Mutation
 
         data class LoadFailed(
@@ -77,12 +83,14 @@ object DetailContract {
             val episodeIndex: Int,
             val rangeIndex: Int,
             val hasPlaybackHistory: Boolean,
-            val restoredByFallback: Boolean
+            val restoredByFallback: Boolean,
+            val playbackHistory: WatchHistoryItem? = null
         ) : Mutation
         data class CastSheetChanged(
             val visible: Boolean,
             val sourceKey: String? = null,
-            val episodeIndex: Int? = null
+            val episodeIndex: Int? = null,
+            val target: EpisodeTarget? = null
         ) : Mutation
 
         data class CastStateChanged(val castState: CastState) : Mutation

@@ -1,651 +1,434 @@
 package com.icinema.pages.widgets
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cast
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import com.icinema.ui.components.ICinemaIconAction
+import kotlinx.coroutines.flow.first
 
-data class EpisodePickerItem(
-    val index: Int,
+data class EpisodeTarget(val videoId: Long, val sourceKey: String, val episodeIndex: Int) {
+    val id: String get() = "$videoId/$sourceKey/$episodeIndex"
+}
+
+data class EpisodeItemUi(
+    val target: EpisodeTarget,
     val title: String,
-    val canCast: Boolean = false,
-    val canDownload: Boolean = false
-)
+    val canCopy: Boolean = true,
+    val canCast: Boolean = true,
+    val canDownload: Boolean = true
+) {
+    val id: String get() = target.id
+    val displayTitle: String get() = title.ifBlank { "第${target.episodeIndex + 1}集" }
+}
 
+// Kept for the existing player adapter. New features use immutable EpisodeTarget instead.
+data class EpisodePickerItem(val index: Int, val title: String, val canCast: Boolean = false, val canDownload: Boolean = false)
+
+internal data class EpisodeSelectionColors(val container: Color, val content: Color)
+internal fun episodeSelectionColors(scheme: ColorScheme) = EpisodeSelectionColors(scheme.primaryContainer, scheme.onPrimaryContainer)
+
+private fun episodeColumns(width: Float, fontScale: Float, items: List<EpisodeItemUi>): Int {
+    // Both siblings retain 48dp. Extra width protects labels at large font scales.
+    return episodeColumnCount(width, fontScale, items.map { it.title })
+}
+
+@Composable
+fun EpisodePreview(
+    items: List<EpisodeItemUi>,
+    targetId: String?,
+    onPlay: (EpisodeTarget) -> Unit,
+    onMore: (EpisodeTarget) -> Unit,
+    modifier: Modifier = Modifier,
+    resumeId: String? = null
+) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val columns = episodeColumns(maxWidth.value, LocalDensity.current.fontScale, items)
+        val bounds = episodePreviewBounds(items.indexOfFirst { it.id == targetId }.coerceAtLeast(0), items.size, columns)
+        val visible = if (bounds.isEmpty()) emptyList() else items.slice(bounds)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            visible.chunked(columns).forEach { row ->
+                EpisodeRow(row, columns, targetId, resumeId, onPlay, onMore)
+            }
+        }
+    }
+}
+
+/** Each range is a swipeable page with its own vertical scroll position. */
+@Composable
+fun EpisodePickerContent(
+    items: List<EpisodeItemUi>,
+    contextKey: String,
+    currentId: String?,
+    browseState: EpisodeBrowseState,
+    onBrowseChange: (EpisodeBrowseState) -> Unit,
+    onPlay: (EpisodeTarget) -> Unit,
+    onMore: (EpisodeTarget) -> Unit,
+    modifier: Modifier = Modifier,
+    resumeId: String? = null,
+    returnLabel: String = "回到续看",
+    statusLabel: String? = null,
+    relocationId: String? = currentId
+) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val fontScale = LocalDensity.current.fontScale
+        val columns = episodeColumns(maxWidth.value, fontScale, items)
+        // Keep controls fixed only when there is room below them for multiple episode rows.
+        val inlineNavigation = maxHeight < 300.dp ||
+            (maxHeight < 440.dp && (fontScale >= 1.5f || maxWidth < 280.dp))
+        val ids = remember(items) { items.map { it.id } }
+        val target = relocationId?.takeIf { it in ids } ?: ids.firstOrNull()
+        key(contextKey, target, ids, columns, inlineNavigation) {
+            val paging = rememberEpisodePagerState(contextKey, ids, target, browseState, onBrowseChange, columns, inlineNavigation)
+            val pagerState = paging.pager
+
+            val navigation: @Composable () -> Unit = {
+                EpisodeNavigation(items, pagerState.currentPage, ids.indexOf(target).coerceAtLeast(0), returnLabel, statusLabel,
+                    onJump = { position -> paging.navigate(episodeRangeIndex(position, ids.size), position) },
+                    onSelectRange = { page -> paging.navigate(page, null) })
+            }
+            Column(Modifier.fillMaxSize()) {
+                if (paging.relocated) {
+                    Text("剧集已更新，已回到有效剧集",
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (inlineNavigation) {
+                    if (items.isNotEmpty()) {
+                        TextButton(onClick = { paging.navigate(pagerState.currentPage, -1) }) { Text("选集导航") }
+                    }
+                } else navigation()
+                HorizontalPager(state = pagerState, modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalAlignment = Alignment.Top) { page ->
+                    val bounds = episodeRangeBounds(page, items.size)
+                    val rows = remember(items, bounds, columns) { items.slice(bounds).chunked(columns) }
+                    LazyColumn(
+                        state = paging.lists[page], modifier = Modifier.fillMaxSize().testTag("episode-list"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp)
+                    ) {
+                        if (inlineNavigation) item(key = "navigation") { navigation() }
+                        items(rows, key = { it.first().id }) { row ->
+                            EpisodeRow(row, columns, currentId, resumeId, onPlay, onMore)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EpisodeNavigation(
+    entries: List<EpisodeItemUi>, selectedRange: Int, targetPosition: Int, returnLabel: String,
+    statusLabel: String?, onJump: (Int) -> Unit, onSelectRange: (Int) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        statusLabel?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+            Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                FilledTonalButton(onClick = { onJump(0) }, enabled = entries.isNotEmpty(),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    shape = MaterialTheme.shapes.small,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurface),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
+                    Icon(Icons.Default.SkipPrevious, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("首集")
+                }
+                FilledTonalButton(onClick = { onJump(targetPosition) }, enabled = entries.isNotEmpty(),
+                    modifier = Modifier.weight(1.5f).heightIn(min = 48.dp),
+                    shape = MaterialTheme.shapes.small,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) {
+                    Icon(Icons.Default.MyLocation, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(returnLabel)
+                }
+                FilledTonalButton(onClick = { onJump(entries.lastIndex) }, enabled = entries.isNotEmpty(),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    shape = MaterialTheme.shapes.small,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurface),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
+                    Text("末集")
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.Default.SkipNext, null, Modifier.size(18.dp))
+                }
+            }
+        }
+        val rangeCount = episodeRangeCount(entries.size)
+        if (rangeCount > 1) {
+            val range = selectedRange.coerceIn(0, rangeCount - 1)
+            val rangeList = rememberLazyListState(initialFirstVisibleItemIndex = range)
+            LaunchedEffect(range, rangeCount) {
+                val layout = rangeList.layoutInfo
+                val chip = layout.visibleItemsInfo.firstOrNull { it.index == range }
+                if (chip == null || chip.offset < layout.viewportStartOffset ||
+                    chip.offset + chip.size > layout.viewportEndOffset
+                ) rangeList.scrollToItem(range)
+            }
+            LazyRow(state = rangeList, modifier = Modifier.fillMaxWidth().selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                items(rangeCount, key = { it }) { index ->
+                    val bounds = episodeRangeBounds(index, entries.size)
+                    val selected = index == range
+                    Column(
+                        modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+                            .selectable(selected, role = Role.Tab, onClick = { onSelectRange(index) }),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("${bounds.first + 1}–${bounds.last + 1}",
+                            modifier = Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Box(Modifier.width(20.dp).height(3.dp).background(
+                            if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            MaterialTheme.shapes.extraSmall))
+                    }
+                }
+            }
+        }
+        Column {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun EpisodeRow(
+    row: List<EpisodeItemUi>, columns: Int, currentId: String?, resumeId: String?,
+    onPlay: (EpisodeTarget) -> Unit, onMore: (EpisodeTarget) -> Unit
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        row.forEach { item ->
+            key(item.id) { EpisodeCell(item, item.id == currentId, item.id == resumeId, onPlay, onMore, Modifier.weight(1f)) }
+        }
+        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+    }
+}
+
+@Composable
+private fun EpisodeCell(
+    item: EpisodeItemUi, current: Boolean, resume: Boolean,
+    onPlay: (EpisodeTarget) -> Unit, onMore: (EpisodeTarget) -> Unit, modifier: Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val colors = episodeSelectionColors(scheme)
+    val label = item.displayTitle
+    Surface(modifier, shape = MaterialTheme.shapes.extraSmall,
+        border = if (current) BorderStroke(1.dp, scheme.primary) else null,
+        color = if (current) colors.container else scheme.surfaceContainerLow,
+        contentColor = if (current) colors.content else scheme.onSurface) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).widthIn(min = 48.dp).heightIn(min = 48.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "播放$label"
+                    selected = current
+                    if (current || resume) stateDescription = if (current) "当前剧集" else "上次观看"
+                }.clickable(role = Role.Button) { onPlay(item.target) }
+                .padding(horizontal = if (isShortEpisodeTitle(item.title)) 6.dp else 12.dp, vertical = 8.dp),
+                horizontalArrangement = if (isShortEpisodeTitle(item.title)) Arrangement.Center else Arrangement.Start,
+                verticalAlignment = Alignment.CenterVertically) {
+                if (current) Icon(Icons.Default.PlayArrow, null, Modifier.size(14.dp))
+                Text(if (isShortEpisodeTitle(item.title)) denseEpisodeLabel(item.title, item.target.episodeIndex) else label,
+                    style = MaterialTheme.typography.labelLarge)
+            }
+            if (item.canCopy || item.canCast || item.canDownload) {
+                val moreFocus = remember { FocusRequester() }
+                val windowInfo = LocalWindowInfo.current
+                var restoreMoreFocus by remember { mutableStateOf(false) }
+                if (restoreMoreFocus) {
+                    LaunchedEffect(windowInfo) {
+                        // Wait for the native actions window to take focus and return it to this window.
+                        snapshotFlow { windowInfo.isWindowFocused }.first { !it }
+                        snapshotFlow { windowInfo.isWindowFocused }.first { it }
+                        withFrameNanos { }
+                        if (windowInfo.isWindowFocused) moreFocus.requestFocus()
+                        restoreMoreFocus = false
+                    }
+                }
+                ICinemaIconAction("${label}更多", Icons.Default.MoreVert, {
+                    moreFocus.requestFocus()
+                    restoreMoreFocus = true
+                    onMore(item.target)
+                }, Modifier.size(48.dp).focusRequester(moreFocus))
+            }
+        }
+    }
+}
+
+/** Native action window; the invoking cell restores focus after this window closes. */
+@Composable
+fun EpisodeActionsDialog(
+    item: EpisodeItemUi, onDismiss: () -> Unit,
+    onCopy: (() -> Unit)? = null, onCast: (() -> Unit)? = null, onDownload: (() -> Unit)? = null
+) {
+    AlertDialog(onDismissRequest = onDismiss,
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text(item.displayTitle, style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.semantics { heading() })
+            if (item.canDownload && onDownload != null) TextButton(onClick = onDownload) { Text("下载") }
+            if (item.canCast && onCast != null) TextButton(onClick = onCast) { Text("投屏") }
+            if (item.canCopy && onCopy != null) TextButton(onClick = onCopy) { Text("复制链接") }
+        } }, confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } })
+}
+
+/** Shared 70%-height bottom sheet / right-side landscape panel. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EpisodePickerModal(
+    onDismiss: () -> Unit, modifier: Modifier = Modifier, title: String = "全部选集",
+    sidePanel: Boolean = false, closeFocusRequester: FocusRequester? = null,
+    subtitle: String? = null,
+    content: @Composable () -> Unit
+) {
+    val sheetHeight = LocalConfiguration.current.screenHeightDp.dp * .7f
+    val body: @Composable () -> Unit = {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                    if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                ICinemaIconAction("关闭选集", Icons.Default.Close, onDismiss,
+                    if (closeFocusRequester != null) Modifier.focusRequester(closeFocusRequester) else Modifier)
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Box(Modifier.weight(1f).padding(start = 16.dp, end = 16.dp, top = 4.dp)) { content() }
+        }
+    }
+    if (sidePanel) {
+        Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.CenterEnd) {
+                Surface(modifier.height(sheetHeight).fillMaxWidth(.48f),
+                    color = MaterialTheme.colorScheme.background,
+                    shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)) { body() }
+            }
+        }
+    } else {
+        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.background,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            contentWindowInsets = { WindowInsets(0, 0, 0, 0) }, dragHandle = null) {
+            EpisodeSheetSystemBars()
+            Box(modifier.fillMaxWidth().height(sheetHeight).navigationBarsPadding()) { body() }
+        }
+    }
+}
+
+/** The sheet owns a separate window; the Activity's edge-to-edge policy does not apply to it. */
+@Composable
+private fun EpisodeSheetSystemBars() {
+    val view = LocalView.current
+    val contentColor = MaterialTheme.colorScheme.onBackground
+    SideEffect {
+        val window = generateSequence(view.parent) { it.parent }
+            .filterIsInstance<DialogWindowProvider>().firstOrNull()?.window
+        if (window != null) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
+            WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars =
+                contentColor.red < .5f && contentColor.green < .5f && contentColor.blue < .5f
+        }
+    }
+}
+
+/** Compatibility entry for the old player. Do not use positional indices in new adapters. */
 @Composable
 fun EpisodePicker(
-    episodes: List<EpisodePickerItem>,
-    selectedEpisode: Int,
-    selectedRange: Int,
-    onSelectRange: (Int) -> Unit,
-    onSelectEpisode: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-    onCopyEpisodeLink: ((index: Int, title: String) -> Unit)? = null,
-    onCastEpisode: ((Int) -> Unit)? = null,
-    onDownloadEpisode: ((Int) -> Unit)? = null,
-    showCastActions: Boolean = onCastEpisode != null,
-    denseColumns: Int = 6,
-    infoColumns: Int = 2
+    episodes: List<EpisodePickerItem>, selectedEpisode: Int, selectedRange: Int,
+    onSelectRange: (Int) -> Unit, onSelectEpisode: (Int) -> Unit, modifier: Modifier = Modifier,
+    onCopyEpisodeLink: ((Int, String) -> Unit)? = null, onCastEpisode: ((Int) -> Unit)? = null,
+    onDownloadEpisode: ((Int) -> Unit)? = null, showCastActions: Boolean = onCastEpisode != null,
+    denseColumns: Int = 6, infoColumns: Int = 2
 ) {
-    if (episodes.isEmpty()) return
-
-    val total = episodes.size
-    val rangeSize = remember(total) { episodeRangeSize(total) }
-    val totalRanges = remember(total, rangeSize) { episodeRangeCount(total, rangeSize) }
-    val clampedRange = selectedRange.coerceIn(0, (totalRanges - 1).coerceAtLeast(0))
-    val bounds = remember(clampedRange, total, rangeSize) {
-        episodeRangeBounds(clampedRange, total, rangeSize)
-    }
-    val rangeEpisodes = remember(episodes, bounds) {
-        if (bounds.isEmpty()) emptyList() else episodes.subList(bounds.first, bounds.last + 1)
-    }
-    val dense = remember(episodes) { isDenseEpisodeLayout(episodes.map { it.title }) }
-    val selectedInRange = rangeEpisodes.any { it.index == selectedEpisode }
-
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        // A 56dp wide cell stays at least 48dp tall at the grid's 1.15 aspect ratio.
-        val accessibleDenseColumns = minOf(
-            denseColumns,
-            ((maxWidth + 6.dp) / (56.dp + 6.dp)).toInt().coerceAtLeast(1)
-        )
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (totalRanges > 1) {
-                EpisodeRangeBar(
-                    totalEpisodes = total,
-                    rangeSize = rangeSize,
-                    totalRanges = totalRanges,
-                    selectedRange = clampedRange,
-                    onSelectRange = onSelectRange
-                )
-            }
-
-            if (dense) {
-                DenseEpisodeGrid(
-                    rangeEpisodes = rangeEpisodes,
-                    selectedEpisode = if (selectedInRange) selectedEpisode else -1,
-                    columns = accessibleDenseColumns,
-                    showCastActions = showCastActions,
-                    onSelectEpisode = onSelectEpisode,
-                    onCopyEpisodeLink = onCopyEpisodeLink,
-                    onCastEpisode = onCastEpisode,
-                    onDownloadEpisode = onDownloadEpisode
-                )
-            } else {
-                InfoEpisodeGrid(
-                    rangeEpisodes = rangeEpisodes,
-                    selectedEpisode = if (selectedInRange) selectedEpisode else -1,
-                    columns = infoColumns,
-                    showCastActions = showCastActions,
-                    onSelectEpisode = onSelectEpisode,
-                    onCopyEpisodeLink = onCopyEpisodeLink,
-                    onCastEpisode = onCastEpisode,
-                    onDownloadEpisode = onDownloadEpisode
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EpisodeRangeBar(
-    totalEpisodes: Int,
-    rangeSize: Int,
-    totalRanges: Int,
-    selectedRange: Int,
-    onSelectRange: (Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val listState = rememberLazyListState()
-    LaunchedEffect(selectedRange, totalRanges) {
-        if (totalRanges <= 0) return@LaunchedEffect
-        val target = selectedRange.coerceIn(0, totalRanges - 1)
-        val visible = listState.layoutInfo.visibleItemsInfo
-        val alreadyVisible = visible.any { it.index == target }
-        if (!alreadyVisible) {
-            listState.animateScrollToItem(target)
-        }
-    }
-
-    LazyRow(
-        modifier = modifier.fillMaxWidth(),
-        state = listState,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        contentPadding = PaddingValues(horizontal = 0.dp)
-    ) {
-        items(totalRanges, key = { it }) { rangeIndex ->
-            val start = rangeIndex * rangeSize + 1
-            val end = minOf((rangeIndex + 1) * rangeSize, totalEpisodes)
-            FilterChip(
-                selected = rangeIndex == selectedRange,
-                onClick = { onSelectRange(rangeIndex) },
-                label = { Text("$start-$end") },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                    selectedLabelColor = MaterialTheme.colorScheme.primary
-                )
-            )
-        }
-    }
-}
-
-@Composable
-private fun DenseEpisodeGrid(
-    rangeEpisodes: List<EpisodePickerItem>,
-    selectedEpisode: Int,
-    columns: Int,
-    showCastActions: Boolean,
-    onSelectEpisode: (Int) -> Unit,
-    onCopyEpisodeLink: ((index: Int, title: String) -> Unit)?,
-    onCastEpisode: ((Int) -> Unit)?,
-    onDownloadEpisode: ((Int) -> Unit)?,
-    modifier: Modifier = Modifier
-) {
-    val cols = columns.coerceAtLeast(1)
-    var menuEpisodeIndex by remember { mutableStateOf<Int?>(null) }
-    val hasMenuActions = onCopyEpisodeLink != null ||
-        (showCastActions && onCastEpisode != null) ||
-        onDownloadEpisode != null
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        rangeEpisodes.chunked(cols).forEach { rowItems ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                rowItems.forEach { episode ->
-                    val titleLabel = episode.title.ifBlank { "第${episode.index + 1}集" }
-                    DenseEpisodeCell(
-                        label = denseEpisodeLabel(episode.title, episode.index),
-                        menuTitle = episodeMenuTitle(episode.title, episode.index),
-                        isSelected = episode.index == selectedEpisode,
-                        menuExpanded = menuEpisodeIndex == episode.index,
-                        onMenuExpandChange = { expanded ->
-                            menuEpisodeIndex = if (expanded) episode.index else null
-                        },
-                        canCopy = onCopyEpisodeLink != null,
-                        canCast = showCastActions && episode.canCast && onCastEpisode != null,
-                        canDownload = episode.canDownload && onDownloadEpisode != null,
-                        enableLongPressMenu = hasMenuActions,
-                        onClick = { onSelectEpisode(episode.index) },
-                        onPlay = {
-                            menuEpisodeIndex = null
-                            onSelectEpisode(episode.index)
-                        },
-                        onCopy = {
-                            menuEpisodeIndex = null
-                            onCopyEpisodeLink?.invoke(episode.index, titleLabel)
-                        },
-                        onCast = {
-                            menuEpisodeIndex = null
-                            onCastEpisode?.invoke(episode.index)
-                        },
-                        onDownload = {
-                            menuEpisodeIndex = null
-                            onDownloadEpisode?.invoke(episode.index)
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                repeat(cols - rowItems.size) {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun DenseEpisodeCell(
-    label: String,
-    menuTitle: String,
-    isSelected: Boolean,
-    menuExpanded: Boolean,
-    onMenuExpandChange: (Boolean) -> Unit,
-    canCopy: Boolean,
-    canCast: Boolean,
-    canDownload: Boolean,
-    enableLongPressMenu: Boolean,
-    onClick: () -> Unit,
-    onPlay: () -> Unit,
-    onCopy: () -> Unit,
-    onCast: () -> Unit,
-    onDownload: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val scheme = MaterialTheme.colorScheme
-    Box(modifier = modifier) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1.15f)
-                .semantics { selected = isSelected }
-                .then(
-                    if (enableLongPressMenu) {
-                        Modifier.combinedClickable(
-                            onClickLabel = "播放 $label",
-                            onLongClickLabel = "更多操作",
-                            onClick = onClick,
-                            onLongClick = { onMenuExpandChange(true) }
-                        )
-                    } else {
-                        Modifier.clickable(onClickLabel = "播放 $label", onClick = onClick)
-                    }
-                ),
-            shape = RoundedCornerShape(12.dp),
-            border = if (isSelected) BorderStroke(1.dp, scheme.primary) else null,
-            color = if (isSelected) {
-                scheme.primary.copy(alpha = 0.16f)
-            } else {
-                scheme.surfaceContainerLowest
-            },
-            contentColor = if (isSelected) {
-                scheme.primary
-            } else {
-                scheme.onSurface
-            }
-        ) {
-            Text(
-                text = label,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 10.dp),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        DropdownMenu(
-            expanded = menuExpanded,
-            onDismissRequest = { onMenuExpandChange(false) },
-            offset = DpOffset(0.dp, 4.dp),
-            shape = RoundedCornerShape(14.dp),
-            containerColor = scheme.surfaceContainerHigh,
-            tonalElevation = 3.dp,
-            shadowElevation = 8.dp
-        ) {
-            DenseEpisodeActionPopup(
-                title = menuTitle,
-                canCopy = canCopy,
-                canCast = canCast,
-                canDownload = canDownload,
-                onPlay = onPlay,
-                onCopy = onCopy,
-                onCast = onCast,
-                onDownload = onDownload
-            )
-        }
-    }
-}
-
-@Composable
-private fun DenseEpisodeActionPopup(
-    title: String,
-    canCopy: Boolean,
-    canCast: Boolean,
-    canDownload: Boolean,
-    onPlay: () -> Unit,
-    onCopy: () -> Unit,
-    onCast: () -> Unit,
-    onDownload: () -> Unit
-) {
-    val scheme = MaterialTheme.colorScheme
-    val actions = buildList {
-        add(
-            DenseEpisodeAction(
-                icon = Icons.Filled.PlayArrow,
-                label = "播放",
-                containerColor = scheme.primary.copy(alpha = 0.18f),
-                contentColor = scheme.primary,
-                onClick = onPlay
-            )
-        )
-        if (canCopy) {
-            add(
-                DenseEpisodeAction(
-                    icon = Icons.Filled.ContentCopy,
-                    label = "复制链接",
-                    containerColor = scheme.secondaryContainer.copy(alpha = 0.72f),
-                    contentColor = scheme.onSecondaryContainer,
-                    onClick = onCopy
-                )
-            )
-        }
-        if (canCast) {
-            add(
-                DenseEpisodeAction(
-                    icon = Icons.Filled.Cast,
-                    label = "投屏",
-                    containerColor = scheme.tertiaryContainer.copy(alpha = 0.72f),
-                    contentColor = scheme.onTertiaryContainer,
-                    onClick = onCast
-                )
-            )
-        }
-        if (canDownload) {
-            add(
-                DenseEpisodeAction(
-                    icon = Icons.Filled.Download,
-                    label = "下载",
-                    containerColor = scheme.secondary.copy(alpha = 0.16f),
-                    contentColor = scheme.secondary,
-                    onClick = onDownload
-                )
-            )
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .widthIn(min = 216.dp, max = 280.dp)
-            .padding(vertical = 4.dp)
-    ) {
-        Text(
-            text = title,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        HorizontalDivider()
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            actions.chunked(2).forEach { rowActions ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    rowActions.forEach { action ->
-                        DenseActionButton(
-                            action = action,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    repeat(2 - rowActions.size) {
-                        Spacer(modifier = Modifier.weight(1f))
+    val entries = episodes.map { EpisodeItemUi(EpisodeTarget(0, "legacy", it.index), it.title,
+        onCopyEpisodeLink != null, showCastActions && it.canCast && onCastEpisode != null, it.canDownload && onDownloadEpisode != null) }
+    var menu by remember { mutableStateOf<EpisodeTarget?>(null) }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val columns = episodeColumns(maxWidth.value, LocalDensity.current.fontScale, entries)
+        val count = episodeRangeCount(entries.size)
+        val range = selectedRange.coerceIn(0, (count - 1).coerceAtLeast(0))
+        val bounds = episodeRangeBounds(range, entries.size)
+        val visible = if (bounds.isEmpty()) emptyList() else entries.slice(bounds)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (count > 1) {
+                val ranges = rememberLazyListState()
+                LaunchedEffect(range) { ranges.scrollToItem(range) }
+                LazyRow(Modifier.testTag("legacy-episode-ranges"), state = ranges,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(count, key = { it }) { index ->
+                        val rangeBounds = episodeRangeBounds(index, entries.size)
+                        FilterChip(selected = range == index, onClick = { onSelectRange(index) },
+                            label = { Text("${entries[rangeBounds.first].displayTitle}–${entries[rangeBounds.last].displayTitle}") })
                     }
                 }
             }
-        }
-    }
-}
-
-private data class DenseEpisodeAction(
-    val icon: ImageVector,
-    val label: String,
-    val containerColor: Color,
-    val contentColor: Color,
-    val onClick: () -> Unit
-)
-
-@Composable
-private fun DenseActionButton(
-    action: DenseEpisodeAction,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clickable(onClickLabel = action.label, onClick = action.onClick),
-        shape = RoundedCornerShape(9.dp),
-        color = action.containerColor,
-        contentColor = action.contentColor
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = action.icon,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = action.contentColor
-            )
-            Spacer(modifier = Modifier.size(4.dp))
-            Text(
-                text = action.label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = action.contentColor,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-private fun episodeMenuTitle(title: String, zeroBasedIndex: Int): String {
-    val episodeNumber = "第${zeroBasedIndex + 1}集"
-    val trimmed = title.trim()
-    return if (trimmed.isBlank() || isShortEpisodeTitle(trimmed)) {
-        episodeNumber
-    } else {
-        "$episodeNumber · $trimmed"
-    }
-}
-
-@Composable
-private fun InfoEpisodeGrid(
-    rangeEpisodes: List<EpisodePickerItem>,
-    selectedEpisode: Int,
-    columns: Int,
-    showCastActions: Boolean,
-    onSelectEpisode: (Int) -> Unit,
-    onCopyEpisodeLink: ((index: Int, title: String) -> Unit)?,
-    onCastEpisode: ((Int) -> Unit)?,
-    onDownloadEpisode: ((Int) -> Unit)?,
-    modifier: Modifier = Modifier
-) {
-    val cols = columns.coerceAtLeast(1)
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        rangeEpisodes.chunked(cols).forEach { rowItems ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                rowItems.forEach { episode ->
-                    val label = episode.title.ifBlank { "第${episode.index + 1}集" }
-                    InfoEpisodeCell(
-                        label = label,
-                        isSelected = episode.index == selectedEpisode,
-                        canCast = showCastActions && episode.canCast,
-                        canDownload = episode.canDownload && onDownloadEpisode != null,
-                        onPlayClick = { onSelectEpisode(episode.index) },
-                        onCopyLink = onCopyEpisodeLink?.let { handler ->
-                            { handler(episode.index, label) }
-                        },
-                        onCastClick = if (showCastActions) {
-                            { onCastEpisode?.invoke(episode.index) }
-                        } else {
-                            null
-                        },
-                        onDownloadClick = onDownloadEpisode?.let { handler ->
-                            { handler(episode.index) }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                repeat(cols - rowItems.size) {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
+            visible.chunked(columns).forEach { row ->
+                EpisodeRow(row, columns, entries.firstOrNull { it.target.episodeIndex == selectedEpisode }?.id,
+                    null, { onSelectEpisode(it.episodeIndex) }, { menu = it })
             }
         }
     }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun InfoEpisodeCell(
-    label: String,
-    isSelected: Boolean,
-    canCast: Boolean,
-    canDownload: Boolean,
-    onPlayClick: () -> Unit,
-    onCopyLink: (() -> Unit)?,
-    onCastClick: (() -> Unit)?,
-    onDownloadClick: (() -> Unit)?,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .semantics { selected = isSelected }
-            .then(
-                if (onCopyLink != null) {
-                    Modifier.combinedClickable(
-                        onClickLabel = "播放 $label",
-                        onLongClickLabel = "复制 $label 链接",
-                        onClick = onPlayClick,
-                        onLongClick = onCopyLink
-                    )
-                } else {
-                    Modifier.clickable(onClickLabel = "播放 $label", onClick = onPlayClick)
-                }
-            ),
-        shape = RoundedCornerShape(12.dp),
-        border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-        color = if (isSelected) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLowest
-        },
-        contentColor = if (isSelected) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.onSurface
-        }
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .padding(start = 12.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(
-                text = label,
-                modifier = Modifier
-                    .weight(1f),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (onCastClick != null) {
-                EpisodeIconAction(
-                    contentDescription = "投屏 $label",
-                    onClick = onCastClick,
-                    enabled = canCast,
-                    isSelected = isSelected,
-                    icon = Icons.Filled.Cast
-                )
-            }
-            if (onDownloadClick != null) {
-                EpisodeIconAction(
-                    contentDescription = "下载 $label",
-                    onClick = onDownloadClick,
-                    enabled = canDownload,
-                    isSelected = isSelected,
-                    icon = Icons.Filled.Download
-                )
-            }
-        }
+    entries.firstOrNull { it.target == menu }?.let { item ->
+        EpisodeActionsDialog(item, { menu = null },
+            onCopy = { menu = null; onCopyEpisodeLink?.invoke(item.target.episodeIndex, item.displayTitle) },
+            onCast = { menu = null; onCastEpisode?.invoke(item.target.episodeIndex) },
+            onDownload = { menu = null; onDownloadEpisode?.invoke(item.target.episodeIndex) })
     }
-}
-
-@Composable
-private fun EpisodeIconAction(
-    contentDescription: String,
-    onClick: () -> Unit,
-    enabled: Boolean,
-    isSelected: Boolean,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    modifier: Modifier = Modifier
-) {
-    val tint = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.36f)
-        isSelected -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-
-    Icon(
-        imageVector = icon,
-        contentDescription = contentDescription,
-        modifier = modifier
-            .size(48.dp)
-            .clickable(
-                enabled = enabled,
-                onClickLabel = contentDescription,
-                onClick = onClick
-            )
-            .padding(12.dp),
-        tint = tint
-    )
 }

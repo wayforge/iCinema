@@ -1,37 +1,30 @@
 package com.icinema.pages.detail.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.icinema.cast.ui.CastDeviceSheetContent
@@ -41,8 +34,11 @@ import com.icinema.pages.detail.preview.detailPreviewState
 import com.icinema.pages.widgets.ErrorScreen
 import com.icinema.pages.widgets.LibraryEmptyState
 import com.icinema.pages.widgets.LoadingScreen
-import com.icinema.pages.widgets.LibraryTopBar
+import com.icinema.pages.widgets.EpisodeBrowseState
 import com.icinema.ui.theme.iCinemaTheme
+import com.icinema.ui.components.ICinemaScaffold
+import com.icinema.ui.components.ICinemaTopBar
+import com.icinema.ui.components.ICinemaIconAction
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -57,36 +53,38 @@ fun DetailContent(
     val clipboardManager = LocalClipboardManager.current
     val coroutineScope = rememberCoroutineScope()
 
-    Scaffold(
+    ICinemaScaffold(
         topBar = {
-            LibraryTopBar(
+            ICinemaTopBar(
                 title = "影片详情",
                 onBack = onBackClick,
                 actions = {
                     if (state.video != null) {
-                        IconButton(
-                            onClick = { onIntent(DetailContract.UiIntent.ToggleFavorite) }
-                        ) {
-                            Icon(
-                                imageVector = if (state.isFavorite) {
-                                    Icons.Filled.Favorite
-                                } else {
-                                    Icons.Filled.FavoriteBorder
-                                },
-                                contentDescription = if (state.isFavorite) "取消收藏" else "收藏",
-                                tint = if (state.isFavorite) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                        }
+                        ICinemaIconAction(
+                            label = if (state.isFavorite) "取消收藏" else "收藏",
+                            icon = if (state.isFavorite) {
+                                Icons.Filled.Favorite
+                            } else {
+                                Icons.Filled.FavoriteBorder
+                            },
+                            onClick = { onIntent(DetailContract.UiIntent.ToggleFavorite) },
+                            selected = state.isFavorite
+                        )
                     }
                 }
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        containerColor = MaterialTheme.colorScheme.background
+        snackbar = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            if (state.castState.isCasting || state.castState.isConnecting) {
+                CastMiniController(
+                    state = state.castState,
+                    onTogglePlayPause = { onIntent(DetailContract.UiIntent.ToggleCastPlayPause) },
+                    onStopCasting = { onIntent(DetailContract.UiIntent.StopCasting) },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 16.dp)
+                )
+            }
+        }
     ) { paddingValues ->
         Column(
             modifier = Modifier
@@ -137,15 +135,6 @@ fun DetailContent(
                 }
             }
 
-            if (state.castState.isCasting || state.castState.isConnecting) {
-                CastMiniController(
-                    state = state.castState,
-                    onTogglePlayPause = { onIntent(DetailContract.UiIntent.ToggleCastPlayPause) },
-                    onStopCasting = { onIntent(DetailContract.UiIntent.StopCasting) },
-                    modifier = Modifier
-                        .padding(horizontal = 12.dp, vertical = 16.dp)
-                )
-            }
         }
 
         if (state.isCastSheetVisible) {
@@ -179,11 +168,10 @@ private fun DetailSuccessContent(
     val currentSource = source?.key
     val currentEpisodes = source?.episodes.orEmpty()
     val selectedEpisode = currentEpisodes.firstOrNull { it.index == state.selectedEpisode } ?: currentEpisodes.firstOrNull()
+    var episodeBrowse by remember(video.id, currentSource) { mutableStateOf(EpisodeBrowseState()) }
 
     LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .navigationBarsPadding(),
+        modifier = modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
         contentPadding = PaddingValues(bottom = 32.dp)
     ) {
@@ -192,7 +180,7 @@ private fun DetailSuccessContent(
                 video = video,
                 currentSource = currentSource,
                 selectedEpisode = selectedEpisode,
-                hasPlaybackHistory = state.hasPlaybackHistory,
+                history = state.playbackHistory,
                 onOpenCurrentEpisode = {
                     if (currentSource != null) {
                         selectedEpisode?.let { onOpenPlayer(currentSource, it.index) }
@@ -207,28 +195,25 @@ private fun DetailSuccessContent(
         }
         item(key = "playback") {
             DetailPlaybackSection(
-                playSources = playSources,
-                onSelectPlaySource = { onIntent(DetailContract.UiIntent.SelectPlaySource(it)) },
+                videoId = video.id,
                 currentSource = currentSource,
                 currentEpisodes = currentEpisodes,
-                selectedRange = state.selectedRange,
                 selectedEpisode = selectedEpisode?.index ?: 0,
-                onSelectRange = { range ->
-                    onIntent(DetailContract.UiIntent.SelectRange(range))
-                },
-                onSelectEpisode = { episode ->
-                    onIntent(DetailContract.UiIntent.SelectEpisode(episode))
-                    onOpenPlayer(currentSource, episode)
+                history = state.playbackHistory,
+                browseState = episodeBrowse,
+                onBrowseChange = { episodeBrowse = it },
+                onPlay = { target ->
+                    onIntent(DetailContract.UiIntent.SelectEpisode(target.episodeIndex))
+                    onOpenPlayer(target.sourceKey, target.episodeIndex)
                 },
                 onCopyEpisodeLink = onCopyEpisodeLink,
-                onCastEpisode = { episode ->
-                    currentSource?.let { source ->
-                        onIntent(DetailContract.UiIntent.OpenCastFlow(source, episode))
-                    }
+                onCast = { target ->
+                    onIntent(DetailContract.UiIntent.OpenCastFlow(target.sourceKey, target.episodeIndex, target.videoId))
                 },
-                onDownloadEpisode = { episode ->
-                    onIntent(DetailContract.UiIntent.DownloadEpisode(episode))
+                onDownload = { target ->
+                    onIntent(DetailContract.UiIntent.DownloadEpisode(target.episodeIndex, target.sourceKey, target.videoId))
                 },
+                videoTitle = video.name,
                 modifier = Modifier.padding(horizontal = 20.dp)
             )
         }

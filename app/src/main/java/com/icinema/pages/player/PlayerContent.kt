@@ -1,17 +1,19 @@
 package com.icinema.pages.player
 
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.media3.exoplayer.ExoPlayer
+import com.icinema.ui.theme.ICinemaDesign
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -23,27 +25,11 @@ fun PlayerContent(
     player: ExoPlayer?,
     onBackClick: () -> Unit,
     onIntent: (PlayerContract.UiIntent) -> Unit,
-    snackbarHostState: SnackbarHostState
+    snackbarHostState: SnackbarHostState,
+    onOpenAdFilter: () -> Unit = {}
 ) {
     val selectedSource = state.playSources.firstOrNull { it.key == state.selectedSourceKey }
-
-    PlayerSheetHost(
-        sheetMode = state.activeSheetMode,
-        state = state,
-        selectedSource = selectedSource,
-        onDismiss = { onIntent(PlayerContract.UiIntent.DismissSheet) },
-        onSelectSource = { sourceKey ->
-            onIntent(PlayerContract.UiIntent.SelectSource(sourceKey))
-        },
-        onSelectEpisode = { episodeIndex ->
-            onIntent(PlayerContract.UiIntent.SelectEpisode(episodeIndex))
-        },
-        onOpenSources = { onIntent(PlayerContract.UiIntent.OpenSheet(PlayerContract.SheetMode.Sources)) },
-        onOpenEpisodes = { onIntent(PlayerContract.UiIntent.OpenSheet(PlayerContract.SheetMode.Episodes)) },
-        onRefreshCastDevices = { onIntent(PlayerContract.UiIntent.RefreshCastDevices) },
-        onSelectCastDevice = { deviceId -> onIntent(PlayerContract.UiIntent.SelectCastDevice(deviceId)) },
-        onStopCasting = { onIntent(PlayerContract.UiIntent.StopCasting) }
-    )
+    val sourceKeys = remember(state.playSources) { state.playSources.map { it.key } }
 
     AutoAcceptResumePrompt(
         resumePositionMs = chrome.resumePositionMs,
@@ -52,22 +38,32 @@ fun PlayerContent(
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        containerColor = MaterialTheme.colorScheme.background
-    ) { paddingValues ->
-        paddingValues
-        if (chrome.isLoading && chrome.video == null) {
-            PlayerLoadingState(modifier = Modifier.padding(paddingValues))
-            return@Scaffold
-        }
-
-        Column(modifier = Modifier.fillMaxSize()) {
+        containerColor = ICinemaDesign.playerOverlay.canvas,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0) // The full-bleed canvas's control bands own insets.
+    ) { padding ->
+        BoxWithConstraints(Modifier.fillMaxSize().consumeWindowInsets(padding)) {
+            PlayerSheetHost(
+                sheetMode = state.activeSheetMode,
+                state = state,
+                selectedSource = selectedSource,
+                onDismiss = { onIntent(PlayerContract.UiIntent.DismissSheet) },
+                onSelectEpisode = { onIntent(PlayerContract.UiIntent.SelectEpisode(it.episodeIndex, it.sourceKey, it.videoId)) },
+                onRefreshCastDevices = { onIntent(PlayerContract.UiIntent.RefreshCastDevices) },
+                onSelectCastDevice = { onIntent(PlayerContract.UiIntent.SelectCastDevice(it)) },
+                onStopCasting = { onIntent(PlayerContract.UiIntent.StopCasting) }
+            )
             PlayerSurfaceSection(
                 chrome = chrome,
                 progress = progress,
                 player = player,
                 onBackClick = onBackClick,
                 onIntent = onIntent,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                isFullscreen = state.isFullscreen,
+                onOpenAdFilter = onOpenAdFilter,
+                sourceKeys = sourceKeys,
+                selectedSourceKey = state.selectedSourceKey,
+                episodePickerOpen = state.activeSheetMode == PlayerContract.SheetMode.Episodes
             )
         }
     }

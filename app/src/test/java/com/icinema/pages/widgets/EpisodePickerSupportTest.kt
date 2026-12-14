@@ -8,6 +8,57 @@ import org.junit.Test
 class EpisodePickerSupportTest {
 
     @Test
+    fun oneLongTitleOutsideTheOldSampleRequiresFullTitleLayout() {
+        assertFalse(isDenseEpisodeLayout(List(99) { "第${it + 1}集" } + "特别篇：完整标题不能被数字代替"))
+    }
+
+    @Test
+    fun numberedPeriodTitlesKeepTheirFullInformation() {
+        assertFalse(isShortEpisodeTitle("第12期"))
+        assertEquals(1, episodeColumnCount(360f, 1f, listOf("第12期", "第13期")))
+        assertFalse(isShortEpisodeTitle("2026年12月11日"))
+        assertTrue(isShortEpisodeTitle("第12集"))
+    }
+
+    @Test
+    fun columnsReduceForLargeFontAndAlwaysRespectLongTitles() {
+        val titles = List(6) { "第${it + 1}集" }
+        assertEquals(3, episodeColumnCount(360f, 1f, titles))
+        assertEquals(2, episodeColumnCount(360f, 2f, titles))
+        assertEquals(1, episodeColumnCount(768f, 1f, titles + "特别篇完整长名"))
+        assertEquals(1, episodeColumnCount(360f, 1f, listOf("第1集")))
+    }
+
+    @Test
+    fun previewCentersOnListPositionNotSparseIdentity() {
+        assertEquals(46..54, episodePreviewBounds(49, 100, 3))
+        assertEquals(0..2, episodePreviewBounds(2, 3, 3))
+        assertEquals(91..99, episodePreviewBounds(99, 100, 3))
+        assertTrue(episodePreviewBounds(0, 0, 3).isEmpty())
+        assertEquals(0..5, episodePreviewBounds(0, 6, 3))
+    }
+
+    @Test
+    fun browseRetainsAnchorUntilContextTargetOrDataChanges() {
+        val ids = listOf("42/a/0", "42/a/3", "42/a/8")
+        val browsing = EpisodeBrowseState("42/a", "42/a/0", 0, "42/a/8", 17, true)
+        assertEquals(browsing, reconcileEpisodeBrowse(browsing, "42/a", ids, ids[0]))
+        assertEquals(ids[1], reconcileEpisodeBrowse(browsing, "42/a", ids, ids[1]).firstVisibleItemId)
+        assertEquals(ids[0], reconcileEpisodeBrowse(browsing, "42/a", ids.take(2), ids[0]).firstVisibleItemId)
+        assertEquals("other/0", reconcileEpisodeBrowse(browsing, "other", listOf("other/0"), "other/0").firstVisibleItemId)
+    }
+
+    @Test
+    fun browseRetainsOffsetWhenNavigationIsTheFirstVisibleItem() {
+        val ids = List(100) { "42/a/$it" }
+        val navigation = EpisodeBrowseState("42/a", ids[49], 2, offset = 24,
+            activelyBrowsing = true, firstVisibleNavigation = true)
+        assertEquals(navigation, reconcileEpisodeBrowse(navigation, "42/a", ids, ids[49]))
+        assertEquals(EpisodeBrowseState("42/a", ids[0], firstVisibleItemId = ids[0]),
+            reconcileEpisodeBrowse(navigation, "42/a", ids, ids[0]))
+    }
+
+    @Test
     fun rangeSize_scalesWithTotal() {
         assertEquals(1, episodeRangeSize(0))
         assertEquals(12, episodeRangeSize(12))

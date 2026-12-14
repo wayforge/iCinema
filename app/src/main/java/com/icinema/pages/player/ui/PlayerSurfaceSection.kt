@@ -9,32 +9,39 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -44,10 +51,12 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,31 +69,53 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.icinema.R
+import com.icinema.ui.theme.ICinemaDesign
 import com.icinema.ui.theme.iCinemaTheme
 import kotlin.math.abs
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 private val ControlsEnter = fadeIn(tween(180)) + slideInVertically(tween(180)) { -it / 3 }
 private val ControlsExit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 3 }
@@ -98,7 +129,13 @@ internal fun PlayerSurfaceSection(
     player: ExoPlayer?,
     onBackClick: () -> Unit,
     onIntent: (PlayerContract.UiIntent) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isFullscreen: Boolean = false,
+    onOpenAdFilter: () -> Unit = {},
+    sourceKeys: List<String> = emptyList(),
+    selectedSourceKey: String? = null,
+    episodePickerOpen: Boolean = false,
+    videoSurface: (@Composable () -> Unit)? = null
 ) {
     val isPreview = LocalInspectionMode.current
     var showErrorDetails by remember(chrome.errorDetail) { mutableStateOf(false) }
@@ -113,36 +150,31 @@ internal fun PlayerSurfaceSection(
     val latestOnIntent by rememberUpdatedState(onIntent)
     val latestGestureSeek by rememberUpdatedState(chrome.gestureSeekEnabled)
     val latestVisible by rememberUpdatedState(controlsVisible)
+    val overlay = ICinemaDesign.playerOverlay
+    val canChangeEpisode = chrome.currentEpisode != null && chrome.downloadRepair == null
+    var showSettings by remember { mutableStateOf(false) }
+    val episodePickerFocus = remember { FocusRequester() }
+    val windowInfo = LocalWindowInfo.current
+    var restoreEpisodeFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(episodePickerOpen, controlsVisible, windowInfo) {
+        if (episodePickerOpen) {
+            restoreEpisodeFocus = true
+        } else if (restoreEpisodeFocus && controlsVisible && canChangeEpisode) {
+            snapshotFlow { windowInfo.isWindowFocused }.first { it }
+            withFrameNanos { }
+            episodePickerFocus.requestFocus()
+            restoreEpisodeFocus = false
+        }
+    }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
-            .background(Color.Black)
+            .background(overlay.canvas)
             .fillMaxSize()
     ) {
-        PlayerRuntimeSurface(
-            player = player,
-            isPreview = isPreview,
-            modifier = Modifier.fillMaxSize()
-        )
-
-        if (chrome.isLoading || chrome.isPreparing || chrome.isBuffering) {
-            Column(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                CircularProgressIndicator(color = Color.White)
-                Text(
-                    text = when {
-                        chrome.isLoading -> "正在加载影片"
-                        chrome.isPreparing -> "正在准备播放"
-                        else -> "正在缓冲"
-                    },
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-        }
+        val shortWindow = maxHeight < 300.dp
+        if (videoSurface != null) videoSurface()
+        else PlayerRuntimeSurface(player, isPreview, Modifier.fillMaxSize())
 
         // Full-screen scrim under chrome: tap toggles; horizontal drag seeks.
         PlayerInteractionScrim(
@@ -160,101 +192,107 @@ internal fun PlayerSurfaceSection(
             modifier = Modifier.fillMaxSize()
         )
 
-        AnimatedVisibility(
-            visible = controlsVisible,
-            enter = ControlsEnter,
-            exit = ControlsExit,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-        ) {
-            PlayerTopBar(
-                title = formatPlayerTitle(
-                    videoTitle = chrome.video?.name.orEmpty(),
-                    episodeTitle = chrome.currentEpisode?.title.orEmpty()
-                ),
-                isCasting = chrome.castState.isCasting || chrome.castState.isConnecting,
-                canCast = chrome.currentEpisode?.isHls == true,
-                playbackSpeed = chrome.playbackSpeed,
-                autoPlayNextEnabled = chrome.autoPlayNextEnabled,
-                gestureSeekEnabled = chrome.gestureSeekEnabled,
-                onBackClick = onBackClick,
-                onIntent = latestOnIntent,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-            )
-        }
-
-        AnimatedVisibility(
-            visible = controlsVisible,
-            enter = BottomEnter,
-            exit = BottomExit,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                PlayerTransportControls(
-                    isPlaying = chrome.isPlaying,
-                    onIntent = latestOnIntent
-                )
-                PlayerTimeline(
-                    progress = progress,
+        val blockingMessage = chrome.downloadRepair != null || chrome.error != null
+        Column(Modifier.fillMaxSize()) {
+            AnimatedVisibility(controlsVisible, enter = ControlsEnter, exit = ControlsExit) {
+                PlayerTopBar(
+                    title = formatPlayerTitle(chrome.video?.name.orEmpty(), chrome.currentEpisode?.title.orEmpty()),
+                    isCasting = chrome.castState.isCasting || chrome.castState.isConnecting,
+                    canCast = chrome.currentEpisode?.isHls == true,
+                    canChooseEpisodes = canChangeEpisode,
+                    canMarkAd = chrome.currentEpisode?.isHls == true && !chrome.isLoading &&
+                        !chrome.isPreparing && chrome.error == null && chrome.downloadRepair == null &&
+                        !chrome.castState.isConnecting,
+                    onBackClick = onBackClick,
+                    onSettings = { showSettings = true },
+                    episodePickerFocus = episodePickerFocus,
                     onIntent = latestOnIntent,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().background(overlay.controlScrim)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 12.dp)
                 )
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+                PlayerToastOverlay(
+                    message = chrome.playerToast,
+                    token = chrome.playerToastToken,
+                    onDismiss = { latestOnIntent(PlayerContract.UiIntent.DismissPlayerToast) },
+                    modifier = Modifier.align(Alignment.TopCenter).padding(4.dp)
+                )
+                when {
+                    chrome.downloadRepair != null && !chrome.isLoading -> DownloadRepairCard(
+                        repair = chrome.downloadRepair, isOffline = chrome.isOffline,
+                        onRepair = { latestOnIntent(PlayerContract.UiIntent.RepairDownload) }, onBack = onBackClick,
+                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 12.dp)
+                    )
+                    chrome.error != null && !chrome.isLoading -> PlayerErrorCard(
+                        message = chrome.error,
+                        onRetry = if (chrome.isOffline) null else ({ latestOnIntent(PlayerContract.UiIntent.Retry) }),
+                        onShowDetails = chrome.errorDetail?.takeUnless { chrome.isOffline }?.let { { showErrorDetails = true } },
+                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 12.dp)
+                    )
+                    chrome.resumePositionMs != null -> ResumePrompt(
+                        positionMs = chrome.resumePositionMs,
+                        onContinue = { latestOnIntent(PlayerContract.UiIntent.AcceptResume) },
+                        onRestart = { latestOnIntent(PlayerContract.UiIntent.RestartFromBeginning) },
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                    chrome.isLoading || chrome.isPreparing || chrome.isBuffering -> Surface(
+                        modifier = Modifier.align(Alignment.Center), shape = MaterialTheme.shapes.medium,
+                        color = overlay.panel, contentColor = overlay.panelContent
+                    ) {
+                        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(24.dp), color = overlay.action, strokeWidth = 2.dp)
+                            Text(
+                                when {
+                                    chrome.isLoading -> "正在加载影片"
+                                    chrome.isPreparing -> "正在准备播放"
+                                    else -> "正在缓冲"
+                                },
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+            }
+            AnimatedVisibility(controlsVisible && !blockingMessage, enter = BottomEnter, exit = BottomExit) {
+                val band = Modifier.fillMaxWidth().background(overlay.controlScrim)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                BoxWithConstraints(band) {
+                    val transportWidth = ICinemaDesign.sizes.touchMin * 5
+                    val clockStyle = MaterialTheme.typography.labelMedium
+                    val textMeasurer = rememberTextMeasurer()
+                    val density = LocalDensity.current
+                    val clockWidth = remember(progress.durationMs, clockStyle, textMeasurer, density) {
+                        with(density) {
+                            val sample = formatDuration(progress.durationMs).map { if (it.isDigit()) '8' else it }.joinToString("")
+                            textMeasurer.measure(sample, style = clockStyle, maxLines = 1).size.width.toDp() + 2.dp
+                        }
+                    }
+                    val timelineWidth = maxOf(ICinemaDesign.sizes.touchMin, clockWidth * 2 + 8.dp)
+                    val inlineClocks = shortWindow && maxWidth >= timelineWidth + ICinemaDesign.sizes.touchMin + 8.dp
+                    if (shortWindow && maxWidth >= transportWidth + 8.dp + timelineWidth) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PlayerTransportControls(chrome, latestOnIntent, Modifier.width(transportWidth))
+                            PlayerTimeline(progress, latestOnIntent, clockWidth, Modifier.weight(1f))
+                        }
+                    } else {
+                        Column {
+                            PlayerTransportControls(chrome, latestOnIntent)
+                            PlayerTimeline(progress, latestOnIntent, clockWidth, Modifier.fillMaxWidth(), inlineClocks)
+                        }
+                    }
+                }
             }
         }
 
-        PlayerToastOverlay(
-            message = chrome.playerToast,
-            token = chrome.playerToastToken,
-            onDismiss = { latestOnIntent(PlayerContract.UiIntent.DismissPlayerToast) },
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 56.dp)
+        if (showSettings) PlayerSettingsDialog(
+            chrome, isFullscreen, { showSettings = false }, latestOnIntent, onOpenAdFilter,
+            sourceKeys, selectedSourceKey
         )
-
-        if (chrome.resumePositionMs != null && chrome.downloadRepair == null) {
-            ResumePrompt(
-                positionMs = chrome.resumePositionMs,
-                onContinue = { latestOnIntent(PlayerContract.UiIntent.AcceptResume) },
-                onRestart = { latestOnIntent(PlayerContract.UiIntent.RestartFromBeginning) },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(16.dp)
-            )
-        }
-
-        val downloadRepair = chrome.downloadRepair
-        if (!chrome.isLoading && downloadRepair != null) {
-            DownloadRepairCard(
-                repair = downloadRepair,
-                isOffline = chrome.isOffline,
-                onRepair = { latestOnIntent(PlayerContract.UiIntent.RepairDownload) },
-                onBack = onBackClick,
-                modifier = Modifier.align(Alignment.Center).padding(24.dp)
-            )
-        } else if (!chrome.isLoading && chrome.error != null) {
-            PlayerErrorCard(
-                message = chrome.error,
-                onRetry = if (chrome.isOffline) null
-                    else ({ latestOnIntent(PlayerContract.UiIntent.Retry) }),
-                onShowDetails = chrome.errorDetail?.takeUnless { chrome.isOffline }?.let { { showErrorDetails = true } },
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(24.dp)
-            )
-        }
 
         if (showErrorDetails && chrome.errorDetail != null) {
             AlertDialog(
@@ -263,7 +301,8 @@ internal fun PlayerSurfaceSection(
                 text = {
                     Text(
                         text = chrome.errorDetail,
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.verticalScroll(rememberScrollState())
                     )
                 },
                 confirmButton = {
@@ -283,21 +322,14 @@ private fun PlayerInteractionScrim(
     onGestureSeek: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val dimAlpha = if (controlsVisible) 1f else 0f
     Box(
         modifier = modifier
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color.Black.copy(alpha = 0.48f * dimAlpha),
-                        Color.Transparent,
-                        Color.Transparent,
-                        Color.Black.copy(alpha = 0.56f * dimAlpha)
-                    )
-                )
-            )
-            // Transparent hit target always present so Surface never wins touches.
-            .background(Color.Transparent)
+            .semantics {
+                onClick(label = if (controlsVisible) "隐藏播放控件" else "显示播放控件") {
+                    onToggleControls()
+                    true
+                }
+            }
             .pointerInput(gestureSeekEnabled, touchSlop) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -377,8 +409,8 @@ private fun PreviewPlayerPlaceholder(modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = Color.Black.copy(alpha = 0.28f)
+            shape = MaterialTheme.shapes.large,
+            color = ICinemaDesign.playerOverlay.panel
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
@@ -388,16 +420,16 @@ private fun PreviewPlayerPlaceholder(modifier: Modifier = Modifier) {
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
                     contentDescription = null,
-                    tint = Color.White
+                    tint = ICinemaDesign.playerOverlay.content
                 )
                 Text(
                     text = "Player Preview",
-                    color = Color.White,
+                    color = ICinemaDesign.playerOverlay.content,
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
                     text = "Preview 模式下使用静态占位，不依赖真实播放器 runtime。",
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = ICinemaDesign.playerOverlay.secondaryContent,
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center
                 )
@@ -424,11 +456,12 @@ private fun DownloadRepairCard(
     }
     Surface(
         modifier = modifier.widthIn(max = 400.dp),
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
+        shape = MaterialTheme.shapes.large,
+        color = ICinemaDesign.playerOverlay.panel,
+        contentColor = ICinemaDesign.playerOverlay.panelContent
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
+            modifier = Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -438,15 +471,16 @@ private fun DownloadRepairCard(
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
             )
             if (repair == PlayerContract.DownloadRepair.Needed || repair == PlayerContract.DownloadRepair.Failed) {
-                Button(onClick = onRepair) {
+                Button(onClick = onRepair, colors = playerButtonColors()) {
                     Text(if (isOffline) "联网后恢复" else "恢复离线播放")
                 }
             }
-            TextButton(onClick = onBack) { Text("返回下载管理") }
+            TextButton(onClick = onBack, colors = playerTextButtonColors()) { Text("返回下载管理") }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlayerErrorCard(
     message: String,
@@ -455,31 +489,30 @@ private fun PlayerErrorCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(24.dp),
-        color = Color.Black.copy(alpha = 0.76f),
-        tonalElevation = 0.dp
+        modifier = modifier.widthIn(max = 420.dp),
+        shape = MaterialTheme.shapes.large,
+        color = ICinemaDesign.playerOverlay.panel,
+        contentColor = ICinemaDesign.playerOverlay.panelContent
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
+            modifier = Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
                 text = message,
-                color = Color.White,
                 textAlign = TextAlign.Center
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (onRetry != null) {
-                    Button(onClick = onRetry) {
+                    Button(onClick = onRetry, colors = playerButtonColors()) {
                         Icon(Icons.Filled.Refresh, contentDescription = null)
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("重试")
                     }
                 }
                 if (onShowDetails != null) {
-                    TextButton(onClick = onShowDetails) {
+                    TextButton(onClick = onShowDetails, colors = playerTextButtonColors()) {
                         Text("查看错误")
                     }
                 }
@@ -493,199 +526,86 @@ private fun PlayerTopBar(
     title: String,
     isCasting: Boolean,
     canCast: Boolean,
-    playbackSpeed: Float,
-    autoPlayNextEnabled: Boolean,
-    gestureSeekEnabled: Boolean,
+    canChooseEpisodes: Boolean,
+    canMarkAd: Boolean,
     onBackClick: () -> Unit,
+    onSettings: () -> Unit,
+    episodePickerFocus: FocusRequester,
     onIntent: (PlayerContract.UiIntent) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showSettings by remember { mutableStateOf(false) }
-
-    Column(
+    val overlay = ICinemaDesign.playerOverlay
+    Row(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBackClick) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
-            }
-            Text(
-                text = title,
-                color = Color.White,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            IconButton(
-                onClick = { onIntent(PlayerContract.UiIntent.OpenCastFlow) },
-                enabled = canCast || isCasting
-            ) {
-                Icon(
-                    imageVector = if (isCasting) Icons.Filled.CastConnected else Icons.Filled.Cast,
-                    contentDescription = if (isCasting) "投屏中" else "投屏",
-                    tint = if (canCast || isCasting) Color.White else Color.White.copy(alpha = 0.36f)
-                )
-            }
-            IconButton(onClick = { showSettings = !showSettings }) {
-                Icon(
-                    imageVector = Icons.Filled.MoreVert,
-                    contentDescription = if (showSettings) "收起设置" else "播放设置",
-                    tint = Color.White
-                )
-            }
+        IconButton(onClick = onBackClick) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = overlay.content)
         }
-
-        AnimatedVisibility(
-            visible = showSettings,
-            enter = fadeIn(tween(150)) + slideInVertically(tween(150)) { -it / 4 },
-            exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { -it / 4 },
-            modifier = Modifier.align(Alignment.End)
+        Text(title, color = overlay.content, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        IconButton(
+            onClick = { onIntent(PlayerContract.UiIntent.OpenSheet(PlayerContract.SheetMode.Episodes)) },
+            enabled = canChooseEpisodes,
+            modifier = Modifier.focusRequester(episodePickerFocus)
         ) {
-            PlayerSettingsInlineRow(
-                playbackSpeed = playbackSpeed,
-                autoPlayNextEnabled = autoPlayNextEnabled,
-                gestureSeekEnabled = gestureSeekEnabled,
-                onSelectSpeed = { speed ->
-                    onIntent(PlayerContract.UiIntent.SetPlaybackSpeed(speed))
-                },
-                onToggleAutoPlayNext = {
-                    onIntent(PlayerContract.UiIntent.ToggleAutoPlayNext)
-                },
-                onToggleGestureSeek = {
-                    onIntent(PlayerContract.UiIntent.ToggleGestureSeek)
-                },
-                modifier = Modifier
-                    .wrapContentWidth()
-                    .padding(end = 4.dp, bottom = 2.dp)
-            )
+            Icon(Icons.AutoMirrored.Filled.PlaylistPlay, "选集", tint = if (canChooseEpisodes) overlay.content else overlay.secondaryContent)
         }
-    }
-}
-
-/** Compact inline settings under the 更多 button — wrap content, not full width. */
-@Composable
-private fun PlayerSettingsInlineRow(
-    playbackSpeed: Float,
-    autoPlayNextEnabled: Boolean,
-    gestureSeekEnabled: Boolean,
-    onSelectSpeed: (Float) -> Unit,
-    onToggleAutoPlayNext: () -> Unit,
-    onToggleGestureSeek: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val shape = RoundedCornerShape(12.dp)
-    Column(
-        modifier = modifier
-            .background(color = Color.Black.copy(alpha = 0.62f), shape = shape)
-            .border(width = 1.dp, color = Color.White.copy(alpha = 0.12f), shape = shape)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        horizontalAlignment = Alignment.End
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            listOf(1.0f, 1.25f, 1.5f, 2.0f).forEach { speed ->
-                val selected = playbackSpeed == speed
-                val label = if (speed == speed.toInt().toFloat()) {
-                    "${speed.toInt()}.0x"
-                } else {
-                    "${speed}x"
-                }
-                DensePlayerActionChip(
-                    label = label,
-                    selected = selected,
-                    onClick = { onSelectSpeed(speed) }
-                )
-            }
+        IconButton(onClick = { onIntent(PlayerContract.UiIntent.OpenCastFlow) }, enabled = canCast || isCasting) {
+            Icon(if (isCasting) Icons.Filled.CastConnected else Icons.Filled.Cast,
+                contentDescription = if (isCasting) "投屏中" else "投屏",
+                tint = if (canCast || isCasting) overlay.content else overlay.secondaryContent)
         }
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            DensePlayerActionChip(
-                label = if (autoPlayNextEnabled) "连播开" else "连播关",
-                selected = autoPlayNextEnabled,
-                onClick = onToggleAutoPlayNext
-            )
-            DensePlayerActionChip(
-                label = if (gestureSeekEnabled) "手势开" else "手势关",
-                selected = gestureSeekEnabled,
-                onClick = onToggleGestureSeek
-            )
+        IconButton(onClick = { onIntent(PlayerContract.UiIntent.MarkCurrentSegmentAsAd) }, enabled = canMarkAd) {
+            Icon(Icons.Filled.Report, contentDescription = "标记当前片段为广告",
+                tint = if (canMarkAd) overlay.content else overlay.secondaryContent.copy(alpha = .45f))
+        }
+        IconButton(onClick = onSettings) {
+            Icon(Icons.Filled.MoreVert, "播放设置", tint = overlay.content)
         }
     }
 }
 
 @Composable
-private fun DensePlayerActionChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val container = if (selected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
-    } else {
-        Color.White.copy(alpha = 0.12f)
-    }
-    val content = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        Color.White.copy(alpha = 0.92f)
-    }
-    Surface(
-        modifier = modifier
-            .wrapContentWidth()
-            .clickable(onClickLabel = label, onClick = onClick),
-        shape = RoundedCornerShape(8.dp),
-        color = container,
-        contentColor = content
-    ) {
-        Text(
-            text = label,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = content,
-            maxLines = 1
-        )
-    }
-}
+private fun playerButtonColors() = ButtonDefaults.buttonColors(
+    containerColor = ICinemaDesign.playerOverlay.action,
+    contentColor = ICinemaDesign.playerOverlay.onAction
+)
+
+@Composable
+private fun playerTextButtonColors() = ButtonDefaults.textButtonColors(contentColor = ICinemaDesign.playerOverlay.content)
 
 @Composable
 private fun PlayerTransportControls(
-    isPlaying: Boolean,
-    onIntent: (PlayerContract.UiIntent) -> Unit
+    chrome: PlayerChromeUi,
+    onIntent: (PlayerContract.UiIntent) -> Unit,
+    modifier: Modifier = Modifier.fillMaxWidth()
 ) {
+    val overlay = ICinemaDesign.playerOverlay
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(onClick = { onIntent(PlayerContract.UiIntent.PlayPrevious) }) {
-            Icon(Icons.Filled.SkipPrevious, contentDescription = null, tint = Color.White)
+        IconButton(onClick = { onIntent(PlayerContract.UiIntent.PlayPrevious) }, enabled = chrome.canPlayPrevious) {
+            Icon(Icons.Filled.SkipPrevious, contentDescription = "上一集",
+                tint = if (chrome.canPlayPrevious) overlay.content else overlay.secondaryContent)
         }
         IconButton(onClick = { onIntent(PlayerContract.UiIntent.SeekBackward) }) {
-            Icon(Icons.Filled.Replay10, contentDescription = null, tint = Color.White)
+            Icon(Icons.Filled.Replay10, contentDescription = "后退10秒", tint = overlay.content)
         }
-        FilledIconButton(onClick = { onIntent(PlayerContract.UiIntent.TogglePlayPause) }) {
+        FilledIconButton(onClick = { onIntent(PlayerContract.UiIntent.TogglePlayPause) },
+            colors = IconButtonDefaults.filledIconButtonColors(containerColor = overlay.action, contentColor = overlay.onAction)) {
             Icon(
-                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                contentDescription = null
+                imageVector = if (chrome.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                contentDescription = if (chrome.isPlaying) "暂停" else "播放"
             )
         }
         IconButton(onClick = { onIntent(PlayerContract.UiIntent.SeekForward) }) {
-            Icon(Icons.Filled.Forward10, contentDescription = null, tint = Color.White)
+            Icon(Icons.Filled.Forward10, contentDescription = "前进10秒", tint = overlay.content)
         }
-        IconButton(onClick = { onIntent(PlayerContract.UiIntent.PlayNext) }) {
-            Icon(Icons.Filled.SkipNext, contentDescription = null, tint = Color.White)
+        IconButton(onClick = { onIntent(PlayerContract.UiIntent.PlayNext) }, enabled = chrome.canPlayNext) {
+            Icon(Icons.Filled.SkipNext, contentDescription = "下一集",
+                tint = if (chrome.canPlayNext) overlay.content else overlay.secondaryContent)
         }
     }
 }
@@ -694,13 +614,15 @@ private fun PlayerTransportControls(
 private fun PlayerTimeline(
     progress: PlayerContract.ProgressUi,
     onIntent: (PlayerContract.UiIntent) -> Unit,
-    modifier: Modifier = Modifier
+    clockWidth: Dp,
+    modifier: Modifier = Modifier,
+    inlineClocks: Boolean = false
 ) {
     var scrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
     val displayPosition = if (scrubbing) scrubPositionMs else progress.positionMs
 
-    Column(modifier = modifier.padding(top = 8.dp)) {
+    val scrubber: @Composable (Modifier) -> Unit = { trackModifier ->
         ScrubbableTimelineBar(
             currentPositionMs = displayPosition,
             durationMs = progress.durationMs,
@@ -720,26 +642,37 @@ private fun PlayerTimeline(
                 onIntent(PlayerContract.UiIntent.SeekTo(positionMs))
                 onIntent(PlayerContract.UiIntent.ScrubEnded)
             },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(36.dp)
+            onScrubCancel = {
+                scrubbing = false
+                onIntent(PlayerContract.UiIntent.ScrubEnded)
+            },
+            onSeek = { onIntent(PlayerContract.UiIntent.SeekTo(it)) },
+            onStep = { onIntent(if (it) PlayerContract.UiIntent.SeekForward else PlayerContract.UiIntent.SeekBackward) },
+            modifier = trackModifier.height(ICinemaDesign.sizes.touchMin)
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = formatDuration(displayPosition),
-                color = Color.White,
-                style = MaterialTheme.typography.labelMedium
-            )
-            Text(
-                text = formatDuration(progress.durationMs),
-                color = Color.White,
-                style = MaterialTheme.typography.labelMedium
-            )
+    }
+    if (inlineClocks) {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            PlayerClock(displayPosition, clockWidth, TextAlign.Start)
+            scrubber(Modifier.weight(1f))
+            PlayerClock(progress.durationMs, clockWidth, TextAlign.End)
+        }
+    } else {
+        Column(modifier) {
+            scrubber(Modifier.fillMaxWidth())
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                PlayerClock(displayPosition, clockWidth, TextAlign.Start)
+                PlayerClock(progress.durationMs, clockWidth, TextAlign.End)
+            }
         }
     }
+}
+
+@Composable
+private fun PlayerClock(positionMs: Long, width: Dp, alignment: TextAlign) {
+    Text(formatDuration(positionMs), color = ICinemaDesign.playerOverlay.secondaryContent,
+        modifier = Modifier.width(width), style = MaterialTheme.typography.labelMedium,
+        maxLines = 1, softWrap = false, textAlign = alignment)
 }
 
 @Composable
@@ -758,9 +691,9 @@ private fun PlayerToastOverlay(
 
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(24.dp),
-        color = Color.Black.copy(alpha = 0.78f),
-        contentColor = Color.White,
+        shape = MaterialTheme.shapes.large,
+        color = ICinemaDesign.playerOverlay.panel,
+        contentColor = ICinemaDesign.playerOverlay.panelContent,
         shadowElevation = 6.dp
     ) {
         Text(
@@ -771,6 +704,7 @@ private fun PlayerToastOverlay(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ResumePrompt(
     positionMs: Long,
@@ -780,26 +714,26 @@ private fun ResumePrompt(
 ) {
     Surface(
         modifier = modifier.widthIn(max = 420.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = Color.Black.copy(alpha = 0.82f),
-        contentColor = Color.White
+        shape = MaterialTheme.shapes.large,
+        color = ICinemaDesign.playerOverlay.panel,
+        contentColor = ICinemaDesign.playerOverlay.panelContent
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = "上次观看到 ${formatDuration(positionMs)}，是否继续？",
                 style = MaterialTheme.typography.bodyMedium
             )
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.align(Alignment.End)
             ) {
-                TextButton(onClick = onRestart) {
+                TextButton(onClick = onRestart, colors = playerTextButtonColors()) {
                     Text("从头播放")
                 }
-                Button(onClick = onContinue) {
+                Button(onClick = onContinue, colors = playerButtonColors()) {
                     Text("继续播放")
                 }
             }
@@ -815,12 +749,16 @@ private fun ScrubbableTimelineBar(
     onScrubStart: () -> Unit,
     onScrub: (Long) -> Unit,
     onScrubEnd: (Long) -> Unit,
+    onScrubCancel: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onStep: (forward: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val trackColor = Color.White.copy(alpha = 0.24f)
-    val bufferedColor = Color.White.copy(alpha = 0.42f)
-    val playedColor = MaterialTheme.colorScheme.primary
-    val handleColor = Color.White
+    val overlay = ICinemaDesign.playerOverlay
+    val trackColor = overlay.track
+    val bufferedColor = overlay.bufferedTrack
+    val playedColor = overlay.action
+    val handleColor = overlay.action
     val clampedDuration = durationMs.coerceAtLeast(1L)
     val playedProgress = (currentPositionMs.toFloat() / clampedDuration.toFloat()).coerceIn(0f, 1f)
     val bufferedProgress = (bufferedPositionMs.toFloat() / clampedDuration.toFloat()).coerceIn(0f, 1f)
@@ -828,9 +766,34 @@ private fun ScrubbableTimelineBar(
     val latestOnScrubStart by rememberUpdatedState(onScrubStart)
     val latestOnScrub by rememberUpdatedState(onScrub)
     val latestOnScrubEnd by rememberUpdatedState(onScrubEnd)
+    val latestOnScrubCancel by rememberUpdatedState(onScrubCancel)
+    var focused by remember { mutableStateOf(false) }
 
     Canvas(
-        modifier = modifier.pointerInput(clampedDuration) {
+        modifier = modifier.semantics {
+            contentDescription = "播放进度"
+            if (durationMs > 0L) {
+                progressBarRangeInfo = ProgressBarRangeInfo(playedProgress, 0f..1f)
+                stateDescription = "${formatDuration(currentPositionMs)} / ${formatDuration(durationMs)}"
+                setProgress { value ->
+                    if (!value.isFinite()) false else {
+                        onSeek((value.coerceIn(0f, 1f) * durationMs).toLong())
+                        true
+                    }
+                }
+            }
+        }.onKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown || durationMs <= 0L) return@onKeyEvent false
+            when (event.key) {
+                Key.DirectionRight -> onStep(true)
+                Key.DirectionLeft -> onStep(false)
+                else -> return@onKeyEvent false
+            }
+            true
+        }.onFocusChanged { focused = it.isFocused }
+            .focusable(enabled = durationMs > 0L)
+            .pointerInput(durationMs) {
+            if (durationMs <= 0L) return@pointerInput
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 down.consume()
@@ -839,18 +802,23 @@ private fun ScrubbableTimelineBar(
                     return (fraction * clampedDuration).toLong()
                 }
                 latestOnScrubStart()
-                var latest = positionForX(down.position.x)
-                latestOnScrub(latest)
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    latest = positionForX(change.position.x)
-                    latestOnScrub(latest)
-                    change.consume()
-                    if (!change.pressed) {
-                        latestOnScrubEnd(latest)
-                        break
+                var committed = false
+                try {
+                    latestOnScrub(positionForX(down.position.x))
+                    while (true) {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.isConsumed) break
+                        val position = positionForX(change.position.x)
+                        latestOnScrub(position)
+                        change.consume()
+                        if (!change.pressed) {
+                            committed = true
+                            latestOnScrubEnd(position)
+                            break
+                        }
                     }
+                } finally {
+                    if (!committed) latestOnScrubCancel()
                 }
             }
         }
@@ -889,6 +857,16 @@ private fun ScrubbableTimelineBar(
             radius = 7.dp.toPx(),
             center = Offset(playedWidth.coerceIn(0f, size.width), centerY)
         )
+        if (focused) {
+            val inset = 2.dp.toPx()
+            drawRoundRect(
+                color = overlay.content,
+                topLeft = Offset(inset, inset),
+                size = Size((size.width - inset * 2).coerceAtLeast(0f), size.height - inset * 2),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(8.dp.toPx()),
+                style = Stroke(inset)
+            )
+        }
     }
 }
 

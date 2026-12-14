@@ -5,16 +5,20 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Close
@@ -42,16 +46,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.icinema.cast.CastDevice
 import com.icinema.cast.CastOverlayViewModel
 import com.icinema.cast.CastState
+import com.icinema.ui.components.ICinemaProgress
+import com.icinema.ui.components.ICinemaSectionHeader
+import com.icinema.ui.components.ICinemaStatusKind
+import com.icinema.ui.components.ICinemaStatusMessage
+import com.icinema.ui.theme.ICinemaDesign
 import com.icinema.ui.theme.iCinemaTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -60,7 +70,6 @@ import kotlinx.coroutines.isActive
 @Composable
 fun CastMiniControllerHost(
     modifier: Modifier = Modifier,
-    bottomPadding: Dp = 16.dp,
     viewModel: CastOverlayViewModel = viewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -90,10 +99,7 @@ fun CastMiniControllerHost(
                 onTogglePlayPause = viewModel::togglePlayPause,
                 onStopCasting = viewModel::stopCasting,
                 onOpenDetails = { expanded = true },
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp)
-                    .padding(bottom = bottomPadding)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
             )
         }
     }
@@ -106,8 +112,7 @@ fun CastMiniControllerHost(
                 state = state,
                 onTogglePlayPause = viewModel::togglePlayPause,
                 onRefreshPlaybackPosition = viewModel::refreshPlaybackPosition,
-                onStopCasting = viewModel::stopCasting,
-                modifier = Modifier.navigationBarsPadding()
+                onStopCasting = viewModel::stopCasting
             )
         }
     }
@@ -121,7 +126,6 @@ fun CastMiniController(
     onOpenDetails: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val deviceName = state.connectedDevice?.name.orEmpty()
     val title = castTitle(state)
     val subtitle = castSubtitle(state, includeHint = onOpenDetails != null)
 
@@ -138,19 +142,13 @@ fun CastMiniController(
                     Modifier
                 }
             ),
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 6.dp,
-        shadowElevation = 8.dp
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Column {
             if (state.durationMs > 0L) {
-                LinearProgressIndicator(
-                    progress = {
-                        state.currentPositionMs
-                            .coerceIn(0L, state.durationMs)
-                            .toFloat() / state.durationMs.toFloat()
-                    },
+                ICinemaProgress(
+                    progress = state.currentPositionMs.coerceIn(0L, state.durationMs).toFloat() / state.durationMs,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -220,6 +218,7 @@ fun CastMiniController(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CastExpandedControllerPanel(
     state: CastState,
@@ -231,6 +230,7 @@ fun CastExpandedControllerPanel(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -240,13 +240,13 @@ fun CastExpandedControllerPanel(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             ) {
                 Icon(
                     imageVector = Icons.Filled.CastConnected,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(12.dp)
                 )
             }
@@ -276,7 +276,7 @@ fun CastExpandedControllerPanel(
         state.errorMessage?.let { message ->
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                color = MaterialTheme.colorScheme.errorContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
@@ -290,15 +290,13 @@ fun CastExpandedControllerPanel(
 
         HorizontalDivider()
 
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Button(
                 enabled = state.isCasting && !state.isConnecting,
-                onClick = onTogglePlayPause,
-                modifier = Modifier.weight(1f)
+                onClick = onTogglePlayPause
             ) {
                 Icon(
                     imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -378,36 +376,21 @@ fun CastDeviceSheetContent(
     onStopCasting: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
+    LazyColumn(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .heightIn(max = 440.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(ICinemaDesign.spacing.sm)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "投屏设备",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
+        item(key = "header") {
+            ICinemaSectionHeader(
+                "选择投屏设备", if (state.isSearching) "搜索中" else "刷新", onRefresh,
+                enabled = !state.isSearching
             )
-            TextButton(
-                enabled = !state.isSearching,
-                onClick = onRefresh
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(if (state.isSearching) "搜索中" else "刷新")
-            }
         }
 
-        if (state.isSearching) {
+        if (state.isSearching) item(key = "discovery") {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -418,26 +401,19 @@ fun CastDeviceSheetContent(
         }
 
         state.errorMessage?.let { message ->
-            Text(
-                text = message,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodyMedium
-            )
+            item(key = "error") { ICinemaStatusMessage(ICinemaStatusKind.Error, message) }
         }
 
-        if (!state.isSearching && state.devices.isEmpty()) {
-            Text(
-                text = "未发现设备，请确认手机和小米电视在同一 Wi-Fi，并开启电视投屏/米联。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        if (!state.isSearching && state.devices.isEmpty()) item(key = "empty") {
+            ICinemaStatusMessage(ICinemaStatusKind.Info, "未发现设备，请确认手机和小米电视在同一 Wi-Fi，并开启电视投屏/米联。")
         }
 
         state.connectedDevice?.let { device ->
-            Surface(
+            item(key = "connected") { Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -447,38 +423,26 @@ fun CastDeviceSheetContent(
                     Icon(
                         imageVector = Icons.Filled.CastConnected,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
                     )
                     Text(
                         text = "正在投屏到 ${device.name}",
                         modifier = Modifier.weight(1f),
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        style = MaterialTheme.typography.bodyMedium
                     )
                     TextButton(onClick = onStopCasting) {
                         Text("断开")
                     }
                 }
-            }
+            } }
         }
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 320.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(state.devices, key = { it.id }) { device ->
-                val selected = device.id == state.connectedDevice?.id
-                CastDeviceRow(
-                    device = device,
-                    selected = selected,
-                    enabled = !state.isConnecting,
-                    onClick = { onSelectDevice(device.id) }
-                )
-            }
+        items(state.devices, key = { "device-${it.id}" }) { device ->
+            CastDeviceRow(
+                device = device,
+                selected = device.id == state.connectedDevice?.id,
+                enabled = !state.isConnecting,
+                onClick = { onSelectDevice(device.id) }
+            )
         }
     }
 }
@@ -494,13 +458,14 @@ private fun CastDeviceRow(
     Surface(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
+        modifier = modifier.fillMaxWidth().semantics { this.selected = selected },
+        shape = MaterialTheme.shapes.medium,
         color = if (selected) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+            MaterialTheme.colorScheme.primaryContainer
         } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.46f)
-        }
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
     ) {
         Column(
             modifier = Modifier
@@ -509,10 +474,7 @@ private fun CastDeviceRow(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
-                text = device.name,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                text = device.name
             )
             val description = listOf(device.manufacturer, device.modelName)
                 .filter { it.isNotBlank() }

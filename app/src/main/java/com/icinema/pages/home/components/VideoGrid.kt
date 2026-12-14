@@ -2,6 +2,8 @@ package com.icinema.pages.home.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,7 +29,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
 import com.icinema.domain.model.Video
+import com.icinema.ui.theme.ICinemaDesign
+import com.icinema.ui.theme.pageContentPadding
+import com.icinema.ui.theme.posterColumnCount
 
 @OptIn(ExperimentalMaterialApi::class)
 @Composable
@@ -60,9 +66,13 @@ internal fun VideoGrid(
         null
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val gap = ICinemaDesign.spacing.sm
+        val columns = posterColumnCount(maxWidth, fontScale = LocalDensity.current.fontScale, gap = gap)
+        val sidePadding = pageContentPadding(maxWidth)
+        val emptyMaxHeight = maxHeight
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(104.dp),
+            columns = GridCells.Fixed(columns),
             state = gridState,
             modifier = Modifier
                 .fillMaxSize()
@@ -73,12 +83,17 @@ internal fun VideoGrid(
                         Modifier
                     }
                 ),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(horizontal = sidePadding, vertical = ICinemaDesign.spacing.sm),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalArrangement = Arrangement.spacedBy(ICinemaDesign.spacing.pageCompact)
         ) {
             if (header != null) {
                 item(key = "header", span = { GridItemSpan(maxLineSpan) }) { header() }
+            }
+            if (error != null && videos.isNotEmpty() && showErrorInHeader && !isOffline) {
+                item(key = "refresh-error", span = { GridItemSpan(maxLineSpan) }) {
+                    SimpleErrorState("暂时未能更新，请稍后重试", onRetry)
+                }
             }
             when {
                 isLoading && videos.isEmpty() -> {
@@ -87,14 +102,14 @@ internal fun VideoGrid(
                     }
                 }
 
-                error != null && videos.isEmpty() && !showErrorInHeader -> {
+                error != null && videos.isEmpty() && !isOffline -> {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         SimpleErrorState(
-                            message = error,
+                            message = "暂时未能加载，请稍后重试",
                             onRetry = onRetry,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 48.dp)
+                                .padding(vertical = ICinemaDesign.spacing.lg)
                         )
                     }
                 }
@@ -104,7 +119,7 @@ internal fun VideoGrid(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 48.dp),
+                                 .heightIn(max = emptyMaxHeight),
                             contentAlignment = Alignment.Center
                         ) {
                             emptyContent()
@@ -123,9 +138,9 @@ internal fun VideoGrid(
                         )
                     }
 
-                    if (error != null && !showErrorInHeader) {
+                    if (error != null && !showErrorInHeader && !isOffline) {
                         item(key = "retry", span = { GridItemSpan(maxLineSpan) }) {
-                            SimpleErrorState(message = error, onRetry = onRetry)
+                            SimpleErrorState(message = "暂时未能加载更多，请重试", onRetry = onRetry)
                         }
                     }
 
@@ -164,11 +179,6 @@ internal fun VideoGrid(
                                 Text(
                                     text = "已显示全部影片",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "共 ${videos.size} 个视频",
-                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }

@@ -66,6 +66,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -234,11 +235,12 @@ class PlaybackDownloadIsolationTest {
     }
 
     @Test
-    fun dismissingTheDetailCastPickerReleasesItsWarmupSession() = runBlocking {
+    fun openingAndDismissingDetailCastPickerNeverPreparesMedia() = runBlocking {
         val detail = createDetail()
         loadDetail(detail)
         onMain { detail.handleIntent(DetailContract.UiIntent.OpenCastFlow(SOURCE_KEY, 0)) }
-        withTimeout(TIMEOUT_MS) { ingest.progress.first { it.ready } }
+        delay(500)
+        assertEquals("Opening a menu must not prepare media", 0, fixture.totalRequests.get())
         onMain { detail.handleIntent(DetailContract.UiIntent.DismissCastFlow) }
         assertEquals(null, ingest.activeRoot())
         assertTrue(dao.getAll().isEmpty())
@@ -292,7 +294,150 @@ class PlaybackDownloadIsolationTest {
         assertEquals("second", detail.uiState.value.selectedPlaySource)
         assertEquals(2, detail.uiState.value.selectedEpisode)
         assertTrue(detail.uiState.value.hasPlaybackHistory)
+        assertEquals(30_000L, detail.uiState.value.playbackHistory?.positionMs)
+        assertEquals(false, detail.uiState.value.playbackHistory?.completed)
         assertEquals("Refreshing resume state must not fetch video metadata", 1, biz.videoLoads)
+    }
+
+    @Test
+    fun moreActionsKeepCapturedSourceWithoutChangingSelectionOrTv() = runBlocking {
+        val series = video.copy(playFrom = "first\$\$\$second",
+            playUrl = "First\$$ORIGIN\$\$\$Second\$$ORIGIN")
+        val detail = onMain { own(DetailViewModel(FixtureDetailBizPort(series), DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        loadDetail(detail)
+        onMain { detail.handleIntent(DetailContract.UiIntent.OpenCastFlow("second", 0, video.id)) }
+        assertEquals("first", detail.uiState.value.selectedPlaySource)
+        assertEquals(null, cast.media.value)
+        onMain { detail.handleIntent(DetailContract.UiIntent.DismissCastFlow) }
+        onMain { detail.handleIntent(DetailContract.UiIntent.DownloadEpisode(0, "second", video.id)) }
+        assertEquals("second", awaitTerminalTask().sourceKey)
+        assertEquals("first", detail.uiState.value.selectedPlaySource)
+        assertEquals(null, cast.media.value)
+    }
+
+    @Test
+    fun dismissDuringPreparationDiscardsDelayedCastResult() = runBlocking {
+        fixture.holdFirstSegment = true
+        val detail = createDetail()
+        loadDetail(detail)
+        onMain {
+            detail.handleIntent(DetailContract.UiIntent.OpenCastFlow(SOURCE_KEY, 0))
+            detail.handleIntent(DetailContract.UiIntent.SelectCastDevice("fixture-device"))
+        }
+        assertTrue(fixture.firstSegmentRequested.await(5, TimeUnit.SECONDS))
+        onMain { detail.handleIntent(DetailContract.UiIntent.DismissCastFlow) }
+        fixture.releaseFirstSegment.countDown()
+        delay(500)
+        assertEquals(null, cast.media.value)
+        assertEquals(false, detail.uiState.value.isCastSheetVisible)
+        assertTrue(dao.getAll().isEmpty())
+    }
+
+    @Test
+    fun openingAnotherEpisodeMenuDoesNotReplaceAnActivePlayerSession() = runBlocking {
+        val player = createPlayer()
+        loadPlayer(player)
+        val other = video.copy(playFrom = "other", playUrl = "Other\$https://fixture.invalid/not-started.m3u8")
+        val detail = onMain { own(DetailViewModel(FixtureDetailBizPort(other), DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        loadDetail(detail)
+        onMain { detail.handleIntent(DetailContract.UiIntent.OpenCastFlow("other", 0, video.id)) }
+        delay(100)
+        assertEquals(ORIGIN, ingest.activeRoot())
+        assertEquals(0, fixture.unexpectedRequests.get())
+        onMain { detail.handleIntent(DetailContract.UiIntent.DismissCastFlow) }
+        assertEquals(ORIGIN, ingest.activeRoot())
+    }
+
+    @Test
+    fun changingVideoDuringPreparationDiscardsDelayedCastResult() = runBlocking {
+        fixture.holdFirstSegment = true
+        val next = video.copy(id = 43)
+        val biz = object : DetailBizPort by FixtureDetailBizPort(video) {
+            override suspend fun loadVideo(videoId: Long) = Result.success(if (videoId == video.id) video else next)
+        }
+        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        loadDetail(detail)
+        onMain {
+            detail.handleIntent(DetailContract.UiIntent.OpenCastFlow(SOURCE_KEY, 0))
+            detail.handleIntent(DetailContract.UiIntent.SelectCastDevice("fixture-device"))
+        }
+        assertTrue(fixture.firstSegmentRequested.await(5, TimeUnit.SECONDS))
+        onMain { detail.handleIntent(DetailContract.UiIntent.LoadVideo(next.id)) }
+        withTimeout(TIMEOUT_MS) { detail.uiState.first { it.video?.id == next.id } }
+        fixture.releaseFirstSegment.countDown()
+        delay(200)
+        assertEquals(null, cast.media.value)
+        assertEquals(null, detail.uiState.value.pendingCastTarget)
+        onMain { detail.handleIntent(DetailContract.UiIntent.DownloadEpisode(0, SOURCE_KEY, video.id)) }
+        delay(100)
+        assertTrue(dao.getAll().isEmpty())
+    }
+
+    @Test
+    fun completedFiftiethEpisodeUsesNextRealEpisodeButRetainsHistoryPresentation() = runBlocking {
+        val series = video.copy(playUrl = (0 until 100).joinToString("#") { "第${it + 1}集\$$ORIGIN" })
+        val biz = FixtureDetailBizPort(series)
+        biz.latest = WatchHistoryItem(1, video.id, video.name, "", SOURCE_KEY, 49,
+            "第50集", 925_000, 925_000, 100, true)
+        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        loadDetail(detail)
+        assertEquals(50, detail.uiState.value.selectedEpisode)
+        assertEquals(49, detail.uiState.value.playbackHistory?.episodeIndex)
+        assertEquals(true, detail.uiState.value.playbackHistory?.completed)
+        biz.latest = biz.latest?.copy(completed = false)
+        onMain { detail.handleIntent(DetailContract.UiIntent.RefreshPlayback) }
+        withTimeout(TIMEOUT_MS) { detail.uiState.first { it.selectedEpisode == 49 } }
+        assertEquals(925_000L, detail.uiState.value.playbackHistory?.positionMs)
+    }
+
+    @Test
+    fun freshDetailRestoresHistoryThatWasMissingFromCachedMetadata() = runBlocking {
+        val fresh = video.copy(playUrl = "Episode 1\$$ORIGIN#Episode 2\$$ORIGIN")
+        val biz = FixtureDetailBizPort(fresh).apply {
+            cached = video
+            latest = WatchHistoryItem(1, video.id, video.name, "", SOURCE_KEY, 1,
+                "Episode 2", 7_000, 12_000, 58, false)
+        }
+        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        loadDetail(detail)
+        val loaded = withTimeout(TIMEOUT_MS) { detail.uiState.first { it.video == fresh && !it.showingSavedDetails } }
+        assertEquals(1, loaded.selectedEpisode)
+        assertFalse(loaded.restoredByFallback)
+    }
+
+    @Test
+    fun successfulCastKeepsItsOwnAdSkipIdentityAfterMenuCloses() = runBlocking {
+        val series = video.copy(playUrl = "Local\$https://fixture.invalid/local.m3u8#Television\$$ORIGIN")
+        val detail = onMain { own(DetailViewModel(FixtureDetailBizPort(series), DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        loadDetail(detail)
+        onMain {
+            detail.handleIntent(DetailContract.UiIntent.OpenCastFlow(SOURCE_KEY, 1, video.id))
+            detail.handleIntent(DetailContract.UiIntent.SelectCastDevice("fixture-device"))
+        }
+        withTimeout(TIMEOUT_MS) { detail.uiState.first { !it.isCastSheetVisible && it.castState.isCasting } }
+        assertEquals(0, detail.uiState.value.selectedEpisode)
+        assertEquals(null, detail.uiState.value.pendingCastTarget)
+        withContext(Dispatchers.IO) {
+            gateway.markCurrentSegmentAsAd(ORIGIN, 0, video.name, "Television").getOrThrow()
+        }
+        withTimeout(TIMEOUT_MS) { cast.seekPosition.first { it == 4_000L } }
+        // Opening another menu must not move the ad-skip identity off the television episode.
+        onMain { detail.handleIntent(DetailContract.UiIntent.OpenCastFlow(SOURCE_KEY, 0, video.id)) }
+        assertEquals(0, detail.uiState.value.selectedEpisode)
+        assertEquals("${video.name} - Television", cast.media.value?.title)
+        assertTrue(dao.getAll().isEmpty())
+    }
+
+    @Test
+    fun completedFinalEpisodeStaysFinalAndExposesRealCompletion() = runBlocking {
+        val biz = FixtureDetailBizPort(video)
+        biz.latest = WatchHistoryItem(1, video.id, video.name, "", SOURCE_KEY, 0,
+            "Episode 1", 12_000, 12_000, 100, true)
+        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        loadDetail(detail)
+        assertEquals(0, detail.uiState.value.selectedEpisode)
+        assertEquals(true, detail.uiState.value.playbackHistory?.completed)
+        assertEquals(12_000L, detail.uiState.value.playbackHistory?.positionMs)
     }
 
     @Test
@@ -339,7 +484,7 @@ class PlaybackDownloadIsolationTest {
     }
 
     @Test
-    fun detailCastWarmupAndDeviceSelectionDoNotResumeAPausedDownload() = runBlocking {
+    fun detailCastMenuAndDeviceSelectionDoNotResumeAPausedDownload() = runBlocking {
         val pausedId = dao.insert(
             DownloadTaskEntity(
                 videoId = video.id,
@@ -360,7 +505,8 @@ class PlaybackDownloadIsolationTest {
         loadDetail(detail)
 
         onMain { detail.handleIntent(DetailContract.UiIntent.OpenCastFlow(SOURCE_KEY, 0)) }
-        withTimeout(TIMEOUT_MS) { ingest.progress.first { it.ready } }
+        delay(500)
+        assertEquals("Opening a menu must not prepare media", 0, fixture.totalRequests.get())
         assertEquals("Opening the cast picker must leave paused downloads untouched", paused, dao.getById(pausedId))
 
         onMain { detail.handleIntent(DetailContract.UiIntent.SelectCastDevice("fixture-device")) }
@@ -759,6 +905,7 @@ class PlaybackDownloadIsolationTest {
     private class RecordingCastController : CastController {
         override val state = MutableStateFlow(CastState())
         val media = MutableStateFlow<CastMedia?>(null)
+        val seekPosition = MutableStateFlow<Long?>(null)
         var connectionGate: CompletableDeferred<Unit>? = null
         override suspend fun startDiscovery(timeoutMs: Long) = Unit
         override suspend fun cast(deviceId: String, media: CastMedia): Result<Unit> {
@@ -766,7 +913,8 @@ class PlaybackDownloadIsolationTest {
             try {
                 connectionGate?.await()
                 this.media.value = media
-                state.value = state.value.copy(isCasting = true, isPlaying = true)
+                state.value = state.value.copy(isCasting = true, isPlaying = true,
+                    currentMediaTitle = media.title, currentMediaSubtitle = media.subtitle)
                 return Result.success(Unit)
             } finally {
                 state.value = state.value.copy(isConnecting = false)
@@ -774,7 +922,10 @@ class PlaybackDownloadIsolationTest {
         }
         override suspend fun play() = Result.success(Unit)
         override suspend fun pause() = Result.success(Unit)
-        override suspend fun seekTo(positionMs: Long) = Result.success(Unit)
+        override suspend fun seekTo(positionMs: Long): Result<Unit> {
+            seekPosition.value = positionMs
+            return Result.success(Unit)
+        }
         override suspend fun refreshPlaybackPosition() = Result.success(Unit)
         override suspend fun stopCasting(): Result<Long?> {
             state.value = CastState()

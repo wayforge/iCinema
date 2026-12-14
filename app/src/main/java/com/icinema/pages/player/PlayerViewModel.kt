@@ -12,6 +12,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import com.icinema.cast.CastController
 import com.icinema.cast.CastMedia
+import com.icinema.cast.CastSessionId
 import com.icinema.cast.CastState
 import com.icinema.data.network.NetworkStatus
 import com.icinema.domain.model.DownloadTask
@@ -30,6 +31,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -103,7 +105,9 @@ class PlayerViewModel @Inject constructor(
     private var playbackRequestId = 0L
     private var mediaSessionId = 0L
     private var activePlayback: PlaybackIdentity? = null
-    private var activeCast: PlaybackIdentity? = null
+    private var outgoingPlayback: PlaybackIdentity? = null
+    private var activeCast: CastPlayback? = null
+    private var committingCast: CastPlayback? = null
     private var castRequestJob: Job? = null
     private val castRequestMutex = Mutex()
     private val checkpointWriter = PlaybackCheckpointWriter(bizPort)
@@ -126,6 +130,9 @@ class PlayerViewModel @Inject constructor(
     private var adSkipFlushJob: Job? = null
 
     private data class PlaybackStart(val positionMs: Long, val originalPositionMs: Long?)
+    private class CastPlayback(val sessionId: CastSessionId, val identity: PlaybackIdentity) {
+        val finished = CompletableDeferred<Unit>()
+    }
 
     private val playerListener = object : Media3Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -137,6 +144,7 @@ class PlayerViewModel @Inject constructor(
             }
 
             if (playbackState == Media3Player.STATE_READY) {
+                if (!castController.state.value.isCasting) presentEpisode(readyLocalPlayback())
                 publishProgress(force = true)
                 scheduleAdSkipEvaluation()
             }
@@ -161,6 +169,7 @@ class PlayerViewModel @Inject constructor(
 
         override fun onPlayerError(error: PlaybackException) {
             if (cleared || castController.state.value.isCasting || activePlayback?.let { isSelected(it) } != true) return
+            if (activePlayback === outgoingPlayback) return
             val response = generateSequence<Throwable>(error) { it.cause }
                 .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
             val proxyFailure = response?.headerFields?.entries?.firstOrNull {
@@ -216,21 +225,23 @@ class PlayerViewModel @Inject constructor(
         }
         viewModelScope.launch {
             castController.state.collect { castState ->
+                val wasCasting = _uiState.value.castState.isCasting
                 val identity = castIdentity(castState)
-                _uiState.update { current ->
-                    val next = reducer.reduce(current, PlayerContract.Mutation.CastStateChanged(castState))
-                    if (castState.isCasting && (identity == null || !isSelected(identity, current))) {
-                        next.copy(currentPositionMs = current.currentPositionMs, durationMs = current.durationMs)
-                    } else {
-                        next
-                    }
+                if (castState.isCasting) presentEpisode(identity)
+                else if (wasCasting) {
+                    activeCast = null
+                    presentEpisode(readyLocalPlayback())
                 }
-                if (castState.isCasting && identity != null && isSelected(identity)) {
+                commit(PlayerContract.Mutation.CastStateChanged(castState))
+                if (castState.isCasting) {
                     _progress.value = PlayerContract.ProgressUi(
                         positionMs = castState.currentPositionMs,
                         durationMs = castState.durationMs.coerceAtLeast(0L),
                         bufferedPositionMs = castState.currentPositionMs
                     )
+                    startCastProgressUpdates()
+                } else if (!castState.isCasting) {
+                    stopCastProgressUpdates()
                 }
             }
         }
@@ -265,7 +276,7 @@ class PlayerViewModel @Inject constructor(
             PlayerContract.UiIntent.SeekForward -> seekBy(10_000L)
             PlayerContract.UiIntent.SeekBackward -> seekBy(-10_000L)
             is PlayerContract.UiIntent.SelectSource -> selectSource(intent.sourceKey)
-            is PlayerContract.UiIntent.SelectEpisode -> selectEpisode(intent.episodeIndex)
+            is PlayerContract.UiIntent.SelectEpisode -> selectEpisode(intent)
             PlayerContract.UiIntent.PlayNext -> playNext()
             PlayerContract.UiIntent.PlayPrevious -> playPrevious()
             PlayerContract.UiIntent.Retry -> retry()
@@ -285,6 +296,7 @@ class PlayerViewModel @Inject constructor(
             }
 
             is PlayerContract.UiIntent.OpenSheet -> {
+                if (_uiState.value.downloadNeedsRepair && intent.mode != PlayerContract.SheetMode.CastDevices) return
                 commit(PlayerContract.Mutation.SheetModeChanged(intent.mode))
             }
 
@@ -355,8 +367,7 @@ class PlayerViewModel @Inject constructor(
                 }
                 val saved = downloaded?.toPlayableEpisode()
                 if (downloaded != null && saved != null) {
-                    completedDownload = taskId != null && downloaded.status == DownloadTask.STATUS_COMPLETED &&
-                        downloaded.progress == 100
+                    completedDownload = taskId != null && downloaded.isFullyDownloaded
                     downloadNeedsRepair = taskId != null && downloaded.needsRepair
                     val video = bizPort.loadCachedVideo(videoId) ?: Video(
                         id = videoId, name = downloaded.videoName, pic = "", picThumb = null,
@@ -446,12 +457,13 @@ class PlayerViewModel @Inject constructor(
 
     private fun selectSource(sourceKey: String) {
         val state = _uiState.value
+        if (state.downloadNeedsRepair) return
         val source = state.playSources.firstOrNull { it.key == sourceKey } ?: return
         val nextEpisode = source.episodes.firstOrNull { it.index == state.selectedEpisodeIndex }
             ?: source.episodes.first()
 
         val videoId = state.videoId ?: return
-        launchPlaybackRequest { requestId ->
+        launchPlaybackRequest(keepInstalledUntilSelection = true) { requestId ->
             val resumePosition = withContext(Dispatchers.IO) {
                 loadResumePosition(
                     videoId = videoId,
@@ -460,6 +472,7 @@ class PlayerViewModel @Inject constructor(
                 )
             }
             ensurePlaybackRequest(requestId)
+            detachLocalPlayback()
             commit(
                 PlayerContract.Mutation.SourceSelected(
                     sourceKey = source.key,
@@ -482,13 +495,47 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private fun selectEpisode(episodeIndex: Int) {
+    private fun selectEpisode(intent: PlayerContract.UiIntent.SelectEpisode) {
         val state = _uiState.value
-        val source = state.playSources.firstOrNull { it.key == state.selectedSourceKey } ?: return
-        val episode = source.episodes.firstOrNull { it.index == episodeIndex } ?: return
-
         val videoId = state.videoId ?: return
-        launchPlaybackRequest { requestId ->
+        if (intent.videoId != null && intent.videoId != videoId) return
+        val source = state.playSources.firstOrNull { it.key == (intent.sourceKey ?: state.selectedSourceKey) } ?: return
+        val episode = source.episodes.firstOrNull { it.index == intent.episodeIndex } ?: return
+
+        commit(PlayerContract.Mutation.SheetModeChanged(null))
+        if (state.downloadNeedsRepair) return
+        val sameSource = source.key == state.selectedSourceKey
+        val sameSelection = sameSource && episode.index == state.selectedEpisodeIndex
+        val castState = castController.state.value
+        val installed = if (castState.isCasting) castIdentity(castState) else installedLocalPlayback()
+        val sameOutput = installed?.let {
+            it.videoId == videoId && it.sourceKey == source.key && it.episodeIndex == episode.index && it.originUrl == episode.url
+        } == true
+        if (sameOutput && (castState.isCasting || (state.error == null && player.playerError == null))) {
+            if (!sameSelection || playbackRequestJob?.isActive == true) {
+                playbackRequestId += 1L
+                playbackRequestJob?.cancel()
+                outgoingPlayback = null
+            }
+            val pendingHandoff = committingCast?.takeUnless { it.sessionId === castState.mediaSessionId }
+            val pendingCastJob = castRequestJob
+            if (!sameSelection || pendingHandoff != null) pendingCastJob?.cancel()
+            if (!sameSelection) {
+                playbackSessions.release(this)
+                commit(PlayerContract.Mutation.PreparationChanged(false))
+                commit(PlayerContract.Mutation.SourceSelected(source.key, episode.index, episode,
+                    source.episodes.any { it.index > episode.index }))
+            }
+            if (pendingHandoff != null && installed != null && castState.connectedDevice != null) {
+                val requestId = playbackRequestId
+                playbackRequestJob = viewModelScope.launch {
+                    restoreCastAfterHandoff(requestId, pendingHandoff, installed, castState)
+                }
+            }
+            return
+        }
+        if (sameSelection && state.isPreparing) return
+        launchPlaybackRequest(keepInstalledUntilSelection = true) { requestId ->
             val resumePosition = withContext(Dispatchers.IO) {
                 loadResumePosition(
                     videoId = videoId,
@@ -497,13 +544,10 @@ class PlayerViewModel @Inject constructor(
                 )
             }
             ensurePlaybackRequest(requestId)
-            commit(
-                PlayerContract.Mutation.EpisodeSelected(
-                    episodeIndex = episode.index,
-                    currentEpisode = episode,
-                    canPlayNext = source.episodes.any { it.index > episode.index }
-                )
-            )
+            detachLocalPlayback()
+            val canPlayNext = source.episodes.any { it.index > episode.index }
+            commit(if (sameSource) PlayerContract.Mutation.EpisodeSelected(episode.index, episode, canPlayNext)
+                else PlayerContract.Mutation.SourceSelected(source.key, episode.index, episode, canPlayNext))
             commit(PlayerContract.Mutation.ResumePositionChanged(resumePosition?.positionMs))
             prepareEpisode(
                 source.key,
@@ -571,7 +615,11 @@ class PlayerViewModel @Inject constructor(
     }
 
     /** All selection entry points share one generation; clock capture precedes UI selection changes. */
-    private fun launchPlaybackRequest(keepRecoveryBudget: Boolean = false, block: suspend (Long) -> Unit) {
+    private fun launchPlaybackRequest(
+        keepRecoveryBudget: Boolean = false,
+        keepInstalledUntilSelection: Boolean = false,
+        block: suspend (Long) -> Unit
+    ) {
         resumeRepairedPlaybackOnStart = false
         downloadRepairJob?.cancel()
         downloadRepairJob = null
@@ -581,18 +629,25 @@ class PlayerViewModel @Inject constructor(
         refreshOnRetry = false
         if (!keepRecoveryBudget) autoRecoveryUsed = false
         persistCheckpoint(captureCheckpoint())
-        if (!castController.state.value.isCasting) player.pause()
-        activePlayback = null
+        outgoingPlayback = activePlayback.takeIf { keepInstalledUntilSelection }
+        if (!keepInstalledUntilSelection) detachLocalPlayback(saveCheckpoint = false)
         playbackRequestId += 1L
         val requestId = playbackRequestId
         playbackRequestJob?.cancel()
         castRequestJob?.cancel()
-        playbackSessions.release(this)
         adSkipFlushJob?.cancel()
         adSkipFlushJob = null
         synchronized(pendingAdSkips) { pendingAdSkips.clear() }
         commit(PlayerContract.Mutation.PreparationChanged(false))
         playbackRequestJob = viewModelScope.launch { block(requestId) }
+    }
+
+    private fun detachLocalPlayback(saveCheckpoint: Boolean = true) {
+        if (saveCheckpoint) persistCheckpoint(captureCheckpoint())
+        if (!castController.state.value.isCasting) player.pause()
+        activePlayback = null
+        outgoingPlayback = null
+        playbackSessions.release(this)
     }
 
     private suspend fun ensurePlaybackRequest(requestId: Long) {
@@ -601,13 +656,10 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun togglePlayPause() {
-        if (_uiState.value.castState.isCasting) {
+        val castState = castController.state.value
+        if (castState.isCasting) {
             viewModelScope.launch(Dispatchers.IO) {
-                val result = if (_uiState.value.castState.isPlaying) {
-                    castController.pause()
-                } else {
-                    castController.play()
-                }
+                val result = castController.setPlaying(!castState.isPlaying, castState.mediaSessionId)
                 result.onFailure {
                     emitEffect(PlayerContract.UiEffect.ShowMessage(it.message ?: "投屏控制失败"))
                 }
@@ -623,13 +675,14 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun seekBy(deltaMs: Long) {
-        val duration = if (_uiState.value.castState.isCasting) {
-            _uiState.value.durationMs.coerceAtLeast(0L)
+        val castState = castController.state.value
+        val duration = if (castState.isCasting) {
+            castState.durationMs.coerceAtLeast(0L)
         } else {
             player.duration.coerceAtLeast(0L)
         }
-        val current = if (_uiState.value.castState.isCasting) {
-            _uiState.value.currentPositionMs
+        val current = if (castState.isCasting) {
+            castState.currentPositionMs
         } else {
             player.currentPosition.coerceAtLeast(0L)
         }
@@ -638,7 +691,7 @@ class PlayerViewModel @Inject constructor(
         } else {
             (current + deltaMs).coerceAtLeast(0L)
         }
-        seekPlaybackTo(newPosition)
+        seekPlaybackTo(newPosition, castState)
     }
 
     /**
@@ -777,7 +830,7 @@ class PlayerViewModel @Inject constructor(
                         else -> true
                     }
                 }
-            if (result?.status == DownloadTask.STATUS_COMPLETED && result.progress == 100) {
+            if (result?.isFullyDownloaded == true) {
                 downloadRepairJob = null
                 commit(PlayerContract.Mutation.DownloadRepairChanged(DownloadRepair.Ready))
                 if (screenStarted) retry()
@@ -805,17 +858,14 @@ class PlayerViewModel @Inject constructor(
         sourceKey: String,
         episodeIndex: Int
     ): PlaybackProgress? {
-        val progress = bizPort.loadSavedProgress(videoId, sourceKey, episodeIndex) ?: return null
-        if (progress.positionMs < 30_000L) return null
-        if (progress.durationMs > 0 && progress.positionMs >= progress.durationMs * 0.95f) return null
-        return progress
+        return bizPort.loadSavedProgress(videoId, sourceKey, episodeIndex)?.resumePoint()
     }
 
     private fun onPlaybackCompleted() {
         if (castController.state.value.isCasting) return
         val checkpoint = captureCheckpoint(completed = true) ?: return
         persistCheckpoint(checkpoint)
-        if (isSelected(checkpoint.identity) && _uiState.value.autoPlayNextEnabled) {
+        if (isSelected(checkpoint.identity) && _uiState.value.autoPlayNextEnabled && activePlayback !== outgoingPlayback) {
             playNext()
         }
     }
@@ -835,10 +885,16 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun restartFromBeginning() {
+        val castState = castController.state.value
+        if (castState.isCasting) {
+            if (castIdentity(castState)?.let { isSelected(it) } != true) return
+            seekCastTo(0L, castState)
+            commit(PlayerContract.Mutation.ResumePositionChanged(null))
+            return
+        }
         val previous = activePlayback ?: return
         val replayIdentity = previous.copy(sessionId = ++mediaSessionId)
         activePlayback = replayIdentity
-        activeCast = activeCast?.takeIf { it == previous }?.copy(sessionId = replayIdentity.sessionId)
         player.currentMediaItem?.let { currentItem ->
             player.replaceMediaItem(
                 player.currentMediaItemIndex,
@@ -918,8 +974,9 @@ class PlayerViewModel @Inject constructor(
     private suspend fun skipAdsAtPlayhead() {
         if (scrubbing.get()) return
         withContext(Dispatchers.Main.immediate) {
-            val checkpoint = captureCheckpoint() ?: return@withContext
-            if (scrubbing.get() || !isSelected(checkpoint.identity)) return@withContext
+            val castState = castController.state.value
+            val checkpoint = captureCheckpoint(castState = castState) ?: return@withContext
+            if (scrubbing.get() || (!castState.isCasting && !isSelected(checkpoint.identity))) return@withContext
             val snapped = hlsPlaybackGateway.snapOutOfAd(
                 checkpoint.identity.originUrl, checkpoint.positionMs, checkpoint.identity.timeline
             )
@@ -929,21 +986,22 @@ class PlayerViewModel @Inject constructor(
             }
             if (lastAdSnapTargetMs == snapped) return@withContext
             lastAdSnapTargetMs = snapped
-            applySeek(snapped)
+            applySeek(snapped, castState)
         }
     }
 
-    private fun seekPlaybackTo(positionMs: Long) {
-        val checkpoint = captureCheckpoint() ?: return
-        if (!isSelected(checkpoint.identity)) return
-        val snapped = hlsPlaybackGateway.snapOutOfAd(checkpoint.identity.originUrl, positionMs, checkpoint.identity.timeline)
+    private fun seekPlaybackTo(positionMs: Long, castState: CastState = castController.state.value) {
+        val identity = captureCheckpoint(castState = castState)?.identity
+        if (!castState.isCasting && (identity == null || !isSelected(identity))) return
+        val snapped = identity?.let { hlsPlaybackGateway.snapOutOfAd(it.originUrl, positionMs, it.timeline) }
+            ?: positionMs
         lastAdSnapTargetMs = if (snapped == positionMs) null else snapped
-        applySeek(snapped)
+        applySeek(snapped, castState)
     }
 
-    private fun applySeek(positionMs: Long) {
-        if (_uiState.value.castState.isCasting) {
-            seekCastTo(positionMs)
+    private fun applySeek(positionMs: Long, castState: CastState = castController.state.value) {
+        if (castState.isCasting) {
+            seekCastTo(positionMs, castState)
             return
         }
         player.seekTo(positionMs.coerceAtLeast(0L))
@@ -1079,12 +1137,9 @@ class PlayerViewModel @Inject constructor(
                 }
                 castRequestMutex.withLock {
                     ensurePlaybackRequest(requestId)
-                    val result = playbackSessions.cast(identity.originUrl, deviceId, media)
+                    val result = commitCast(deviceId, media, castIdentity)
                     ensurePlaybackRequest(requestId)
                     result.onSuccess {
-                        activeCast = castIdentity
-                        player.pause()
-                        startCastProgressUpdates()
                         emitEffect(PlayerContract.UiEffect.ShowMessage("已开始投屏"))
                     }.onFailure { error ->
                         emitEffect(PlayerContract.UiEffect.ShowMessage(error.message ?: "投屏失败"))
@@ -1096,16 +1151,78 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    /** Called with castRequestMutex held; the renderer can confirm even after the caller cancels. */
+    private suspend fun commitCast(deviceId: String, media: CastMedia, identity: PlaybackIdentity): Result<Unit> {
+        val attempt = CastPlayback(CastSessionId(), identity)
+        committingCast = attempt
+        return try {
+            playbackSessions.cast(identity.originUrl, deviceId, media.copy(sessionId = attempt.sessionId))
+        } finally {
+            val confirmed = castController.state.value
+            if (confirmed.isCasting && confirmed.mediaSessionId === attempt.sessionId) {
+                activeCast = attempt
+                player.pause()
+                presentEpisode(identity)
+                startCastProgressUpdates()
+            }
+            committingCast = null
+            attempt.finished.complete(Unit)
+        }
+    }
+
+    private suspend fun restoreCastAfterHandoff(
+        requestId: Long,
+        handoff: CastPlayback,
+        incumbent: PlaybackIdentity,
+        previousState: CastState
+    ) {
+        val deviceId = previousState.connectedDevice?.id ?: return
+        handoff.finished.await()
+        ensurePlaybackRequest(requestId)
+        // If the renderer never accepted the cancelled request, the incumbent is still intact.
+        if (castController.state.value.mediaSessionId !== handoff.sessionId) return
+
+        val position = previousState.currentPositionMs
+        val original = incumbent.timeline?.toOriginalMs(position) ?: position
+        val owner = Any()
+        playbackSessions.retain(owner, incumbent.originUrl)
+        try {
+            val prepared = withContext(Dispatchers.IO) {
+                hlsPlaybackGateway.prepare(incumbent.originUrl, HlsProxyTarget.Lan,
+                    positionMs = position, originalPositionMs = original, downloadOnly = playCompletedDownloadLocally)
+            }
+            ensurePlaybackRequest(requestId)
+            prepared.onSuccess { session ->
+                castRequestMutex.withLock {
+                    ensurePlaybackRequest(requestId)
+                    if (castController.state.value.mediaSessionId !== handoff.sessionId) return@withLock
+                    val media = CastMedia(
+                        url = session.playbackUrl, title = incumbent.castTitle, subtitle = incumbent.sourceKey,
+                        imageUrl = incumbent.videoPic, positionMs = session.timeline?.toPlaybackMs(original) ?: original,
+                        durationMs = previousState.durationMs, playWhenReady = previousState.isPlaying
+                    )
+                    commitCast(deviceId, media, incumbent.copy(timeline = session.timeline)).onFailure {
+                        emitEffect(PlayerContract.UiEffect.ShowMessage(it.message ?: "恢复投屏失败"))
+                    }
+                }
+            }.onFailure {
+                emitEffect(PlayerContract.UiEffect.ShowMessage(it.message ?: "恢复投屏失败"))
+            }
+        } finally {
+            playbackSessions.release(owner)
+        }
+    }
+
     private fun castCurrentMediaIfNeeded() {
         val deviceId = _uiState.value.castState.connectedDevice?.id ?: return
         castToDevice(deviceId)
     }
 
-    private fun seekCastTo(positionMs: Long) {
-        val duration = _uiState.value.durationMs.coerceAtLeast(0L)
+    private fun seekCastTo(positionMs: Long, castState: CastState) {
+        val duration = castState.durationMs.coerceAtLeast(0L)
         val target = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs.coerceAtLeast(0L)
         viewModelScope.launch(Dispatchers.IO) {
-            castController.seekTo(target)
+            castController.seekTo(target, castState.mediaSessionId)
                 .onFailure {
                     emitEffect(PlayerContract.UiEffect.ShowMessage(it.message ?: "投屏控制失败"))
                 }
@@ -1113,24 +1230,30 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun stopCasting() {
-        val castTimeline = activeCast?.timeline
+        val castState = castController.state.value
+        val stoppedCast = castIdentity(castState)
+        val state = _uiState.value
+        val localStart = installedLocalPlayback()?.takeIf { isSelected(it, state) }?.let {
+            val position = player.currentPosition.coerceAtLeast(0L)
+            PlaybackStart(position, it.timeline?.toOriginalMs(position))
+        }
         launchPlaybackRequest { requestId ->
             val result = withContext(Dispatchers.IO) {
-                castController.stopCasting()
+                castController.stopCasting(castState.mediaSessionId)
             }
             ensurePlaybackRequest(requestId)
             result.onSuccess { remotePosition ->
                 stopCastProgressUpdates()
                 activeCast = null
-                val state = _uiState.value
                 val episode = state.currentEpisode
                 if (episode != null && state.selectedSourceKey != null) {
-                    val position = remotePosition ?: state.currentPositionMs
+                    val position = remotePosition?.takeIf { stoppedCast?.let { identity -> isSelected(identity, state) } == true }
+                    val start = position?.let { PlaybackStart(it, stoppedCast?.timeline?.toOriginalMs(it)) } ?: localStart
                     prepareEpisode(
                         sourceKey = state.selectedSourceKey,
                         episode = episode,
-                        seekPositionMs = position,
-                        originalPositionMs = castTimeline?.toOriginalMs(position),
+                        seekPositionMs = start?.positionMs ?: state.resumePositionMs,
+                        originalPositionMs = start?.originalPositionMs,
                         playWhenReady = true,
                         requestId = requestId
                     )
@@ -1200,9 +1323,11 @@ class PlayerViewModel @Inject constructor(
     }
 
     /** Main only: capture identity and its own transport clock together, before any suspension. */
-    private fun captureCheckpoint(completed: Boolean = false): PlaybackCheckpoint? {
+    private fun captureCheckpoint(
+        completed: Boolean = false,
+        castState: CastState = castController.state.value
+    ): PlaybackCheckpoint? {
         if (cleared) return null
-        val castState = castController.state.value
         if (castState.isCasting) {
             val identity = castIdentity(castState) ?: return null
             return PlaybackCheckpoint(
@@ -1223,9 +1348,22 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun castIdentity(state: CastState): PlaybackIdentity? {
-        return activeCast ?: activePlayback?.takeIf {
-            state.isCasting && state.currentMediaTitle == it.castTitle && state.currentMediaSubtitle == it.sourceKey
-        }?.also { activeCast = it }
+        if (!state.isCasting) return null
+        return activeCast?.takeIf { it.sessionId === state.mediaSessionId }?.identity
+            ?: committingCast?.takeIf { it.sessionId === state.mediaSessionId }?.identity
+    }
+
+    private fun installedLocalPlayback(): PlaybackIdentity? = activePlayback?.takeIf {
+        player.currentMediaItem?.mediaId == it.mediaId
+    }
+
+    private fun readyLocalPlayback(): PlaybackIdentity? =
+        installedLocalPlayback()?.takeIf { player.playbackState == Media3Player.STATE_READY }
+
+    private fun presentEpisode(identity: PlaybackIdentity?) {
+        val presented = identity?.takeIf { it.videoId == _uiState.value.videoId }
+            ?.let { PlayerContract.PresentedEpisode(it.sourceKey, it.episodeIndex) }
+        commit(PlayerContract.Mutation.EpisodePresented(presented))
     }
 
     private fun isSelected(identity: PlaybackIdentity, state: PlayerContract.UiState = _uiState.value): Boolean {
@@ -1254,7 +1392,7 @@ class PlayerViewModel @Inject constructor(
             is PlayerContract.Mutation.LoadStarted,
             is PlayerContract.Mutation.SourceSelected,
             is PlayerContract.Mutation.EpisodeSelected -> {
-                _progress.value = PlayerContract.ProgressUi()
+                if (!castController.state.value.isCasting) _progress.value = PlayerContract.ProgressUi()
             }
             else -> Unit
         }

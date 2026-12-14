@@ -8,12 +8,14 @@ class PlayerReducer @Inject constructor() {
         mutation: PlayerContract.Mutation
     ): PlayerContract.UiState {
         return when (mutation) {
+            is PlayerContract.Mutation.EpisodePresented -> current.copy(presentedEpisode = mutation.episode)
             is PlayerContract.Mutation.PreparationChanged -> current.copy(isPreparing = mutation.preparing)
             is PlayerContract.Mutation.LoadStarted -> {
                 current.copy(
                     videoId = mutation.videoId,
                     isLoading = true,
                     isPreparing = false,
+                    presentedEpisode = current.presentedEpisode.takeIf { current.videoId == mutation.videoId },
                     error = null,
                     downloadRepair = null,
                     selectedSourceKey = mutation.sourceKey,

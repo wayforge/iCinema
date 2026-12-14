@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.icinema.cast.CastController
 import com.icinema.cast.CastMedia
+import com.icinema.cast.CastSessionId
 import com.icinema.data.network.NetworkStatus
 import com.icinema.domain.model.PlayableEpisode
 import com.icinema.domain.model.Video
@@ -12,6 +13,7 @@ import com.icinema.pages.download.EpisodeDownloadManager
 import com.icinema.pages.player.core.PlaybackSessionCoordinator
 import com.icinema.pages.player.core.hls.HlsPlaybackGateway
 import com.icinema.pages.player.core.hls.HlsProxyTarget
+import com.icinema.pages.widgets.EpisodeTarget
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +29,8 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 @HiltViewModel
@@ -48,8 +52,11 @@ class DetailViewModel @Inject constructor(
 
     private var castDiscoveryJob: Job? = null
     private var loadJob: Job? = null
-    private var castSkipJob: Job? = null
-    private var lastAdSnapTargetMs: Long? = null
+    private var castProgressJob: Job? = null
+    private val castProgressMutex = Mutex()
+    private var lastAdSnap: Pair<CastSessionId, Long>? = null
+    private var castRequestJob: Job? = null
+    private var castPrepareOwner: Any? = null
 
     init {
         viewModelScope.launch {
@@ -66,16 +73,17 @@ class DetailViewModel @Inject constructor(
             castController.state.collect { castState ->
                 commit(DetailContract.Mutation.CastStateChanged(castState))
                 if (castState.isCasting) {
-                    startCastSkipLoop()
+                    startCastProgressLoop()
                 } else {
-                    castSkipJob?.cancel()
-                    lastAdSnapTargetMs = null
+                    castProgressJob?.cancel()
+                    castProgressJob = null
+                    lastAdSnap = null
                 }
             }
         }
         viewModelScope.launch {
             hlsPlaybackGateway.hlsAdDetectedEvents.collect {
-                snapCastOutOfAd()
+                refreshCastPlayback()
             }
         }
     }
@@ -88,10 +96,9 @@ class DetailViewModel @Inject constructor(
             is DetailContract.UiIntent.SelectPlaySource -> selectPlaySource(intent.source)
             is DetailContract.UiIntent.SelectRange -> selectRange(intent.range)
             is DetailContract.UiIntent.SelectEpisode -> selectEpisode(intent.episode)
-            is DetailContract.UiIntent.OpenCastFlow -> openCastFlow(intent.sourceKey, intent.episodeIndex)
+            is DetailContract.UiIntent.OpenCastFlow -> openCastFlow(intent.sourceKey, intent.episodeIndex, intent.videoId)
             DetailContract.UiIntent.DismissCastFlow -> {
-                playbackSessions.release(this)
-                commit(DetailContract.Mutation.CastSheetChanged(visible = false))
+                dismissCastFlow()
             }
 
             DetailContract.UiIntent.RefreshCastDevices -> startCastDiscovery()
@@ -100,17 +107,19 @@ class DetailViewModel @Inject constructor(
             DetailContract.UiIntent.StopCasting -> stopCasting()
             DetailContract.UiIntent.ToggleFavorite -> toggleFavorite()
             DetailContract.UiIntent.ClearVideo -> clearVideo()
-            is DetailContract.UiIntent.DownloadEpisode -> downloadEpisode(intent.episodeIndex)
+            is DetailContract.UiIntent.DownloadEpisode -> downloadEpisode(intent)
         }
     }
 
-    private fun downloadEpisode(episodeIndex: Int) {
+    private fun downloadEpisode(intent: DetailContract.UiIntent.DownloadEpisode) {
         val state = _uiState.value
         val video = state.video ?: run {
             emitEffect(DetailContract.UiEffect.ShowMessage("视频未加载"))
             return
         }
-        val sourceKey = state.selectedPlaySource
+        if (intent.videoId != null && intent.videoId != video.id) return
+        val episodeIndex = intent.episodeIndex
+        val sourceKey = intent.sourceKey ?: state.selectedPlaySource
             ?: video.playSources.firstOrNull()?.key
             ?: run {
                 emitEffect(DetailContract.UiEffect.ShowMessage("无可用播放源"))
@@ -127,6 +136,8 @@ class DetailViewModel @Inject constructor(
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
+            val target = EpisodeTarget(video.id, sourceKey, episodeIndex)
+            if (findEpisode(target) != episode) return@launch
             downloadManager.enqueue(
                 videoId = video.id,
                 videoName = video.name,
@@ -135,14 +146,17 @@ class DetailViewModel @Inject constructor(
                 sourceKey = sourceKey,
                 sourceUrl = episode.url
             ).onSuccess {
-                emitEffect(DetailContract.UiEffect.ShowMessage("已加入下载：${episode.title.ifBlank { "第${episode.index + 1}集" }}"))
+                if (findEpisode(target) == episode) {
+                    emitEffect(DetailContract.UiEffect.ShowMessage("已加入下载：${episode.title.ifBlank { "第${episode.index + 1}集" }}"))
+                }
             }.onFailure { error ->
-                emitEffect(DetailContract.UiEffect.ShowMessage(error.message ?: "加入下载失败"))
+                if (findEpisode(target) == episode) emitEffect(DetailContract.UiEffect.ShowMessage(error.message ?: "加入下载失败"))
             }
         }
     }
 
     private fun loadVideo(videoId: Long) {
+        if (_uiState.value.currentVideoId != videoId) dismissCastFlow()
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             commit(DetailContract.Mutation.LoadStarted(videoId))
@@ -167,8 +181,11 @@ class DetailViewModel @Inject constructor(
         val latestPlayback = bizPort.loadLatestPlayback(video.id).getOrNull()
         val state = _uiState.value
         if (state.currentVideoId != video.id || !currentCoroutineContext().isActive) return
+        val pendingTarget = state.pendingCastTarget
+        val oldPendingEpisode = pendingTarget?.let(::findEpisode)
         val selection = resolvePreferredSelection(video, latestPlayback)
-        val keepSelection = state.video?.id == video.id && video.playSources.any { source ->
+        val replaceCachedFallback = !fromCache && state.showingSavedDetails && state.restoredByFallback
+        val keepSelection = !replaceCachedFallback && state.video?.id == video.id && video.playSources.any { source ->
             source.key == state.selectedPlaySource && source.episodes.any { it.index == state.selectedEpisode }
         }
         commit(DetailContract.Mutation.LoadSucceeded(
@@ -180,8 +197,11 @@ class DetailViewModel @Inject constructor(
             isFavorite = isFavorite,
             hasPlaybackHistory = latestPlayback != null,
             restoredByFallback = if (keepSelection) state.restoredByFallback else selection.restoredByFallback,
-            fromCache = fromCache
+            fromCache = fromCache,
+            playbackHistory = latestPlayback
         ))
+        val pending = _uiState.value.pendingCastTarget
+        if (pending != null && findEpisode(pending) != oldPendingEpisode) dismissCastFlow()
     }
 
     private fun retryLoad() {
@@ -197,14 +217,15 @@ class DetailViewModel @Inject constructor(
         val video = _uiState.value.video ?: return
         viewModelScope.launch {
             val latest = bizPort.loadLatestPlayback(video.id).getOrElse { return@launch }
-            if (_uiState.value.video?.id != video.id) return@launch
+            if (_uiState.value.video != video) return@launch
             val selection = resolvePreferredSelection(video, latest)
             commit(DetailContract.Mutation.PlaybackRestored(
                 sourceKey = selection.sourceKey,
                 episodeIndex = selection.episodeIndex,
                 rangeIndex = selection.rangeIndex,
                 hasPlaybackHistory = latest != null,
-                restoredByFallback = selection.restoredByFallback
+                restoredByFallback = selection.restoredByFallback,
+                playbackHistory = latest
             ))
         }
     }
@@ -223,7 +244,7 @@ class DetailViewModel @Inject constructor(
 
     private fun selectEpisode(episode: Int) {
         val state = _uiState.value
-        if (state.selectedEpisode != episode) {
+        if (state.selectedEpisode != episode || state.restoredByFallback) {
             commit(DetailContract.Mutation.EpisodeChanged(episode))
         }
         val episodes = state.video?.playSources?.firstOrNull { it.key == state.selectedPlaySource }?.episodes.orEmpty()
@@ -233,32 +254,39 @@ class DetailViewModel @Inject constructor(
         }
     }
 
-    private fun openCastFlow(sourceKey: String, episodeIndex: Int) {
+    private fun openCastFlow(sourceKey: String, episodeIndex: Int, videoId: Long?) {
         val video = _uiState.value.video
+        if (videoId != null && videoId != video?.id) return
         val source = video?.playSources?.firstOrNull { it.key == sourceKey }
         val episode = source?.episodes?.firstOrNull { it.index == episodeIndex }
         if (episode == null || !episode.isHls) {
             emitEffect(DetailContract.UiEffect.ShowMessage("当前剧集暂不支持投屏，仅支持 HLS/m3u8"))
             return
         }
-        if (_uiState.value.selectedPlaySource != sourceKey) {
-            commit(DetailContract.Mutation.PlaySourceChanged(sourceKey))
-        }
-        selectEpisode(episodeIndex)
+        dismissCastFlow()
         commit(
             DetailContract.Mutation.CastSheetChanged(
                 visible = true,
                 sourceKey = sourceKey,
-                episodeIndex = episodeIndex
+                episodeIndex = episodeIndex,
+                target = EpisodeTarget(video.id, sourceKey, episodeIndex)
             )
         )
         startCastDiscovery()
-        playbackSessions.retain(this, episode.url)
-        // Warm the shared playback cache without changing offline download tasks.
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { hlsPlaybackGateway.prepare(episode.url, HlsProxyTarget.Lan) }
-        }
     }
+
+    private fun dismissCastFlow() {
+        castRequestJob?.cancel()
+        castRequestJob = null
+        castPrepareOwner?.let(playbackSessions::release)
+        castPrepareOwner = null
+        commit(DetailContract.Mutation.CastSheetChanged(visible = false))
+    }
+
+    private fun findEpisode(target: EpisodeTarget): PlayableEpisode? = _uiState.value.video
+        ?.takeIf { it.id == target.videoId }?.playSources
+        ?.firstOrNull { it.key == target.sourceKey }?.episodes
+        ?.firstOrNull { it.index == target.episodeIndex }
 
     private fun startCastDiscovery() {
         if (castDiscoveryJob?.isActive == true) return
@@ -268,34 +296,44 @@ class DetailViewModel @Inject constructor(
     }
 
     private fun castToDevice(deviceId: String) {
-        viewModelScope.launch {
-            val state = _uiState.value
-            val sourceKey = state.pendingCastSourceKey ?: state.selectedPlaySource
-            val episodeIndex = state.pendingCastEpisodeIndex ?: state.selectedEpisode
-            val media = if (sourceKey != null) {
-                buildCastMedia(sourceKey, episodeIndex)
-            } else {
-                null
-            }
-            if (media == null) {
-                emitEffect(DetailContract.UiEffect.ShowMessage("片源准备失败或暂不支持投屏"))
-                return@launch
-            }
+        val target = _uiState.value.pendingCastTarget ?: return
+        val video = _uiState.value.video ?: return
+        val episode = findEpisode(target)?.takeIf { it.isHls } ?: return
+        castRequestJob?.cancel()
+        castPrepareOwner?.let(playbackSessions::release)
+        val owner = Any()
+        castPrepareOwner = owner
+        castRequestJob = viewModelScope.launch {
+            playbackSessions.retain(owner, episode.url)
+            try {
+                val media = buildCastMedia(video, episode, target.sourceKey)
+                if (!isActive || !isCurrentCastRequest(owner, target, episode)) return@launch
+                if (media == null) {
+                    emitEffect(DetailContract.UiEffect.ShowMessage("片源准备失败或暂不支持投屏"))
+                    return@launch
+                }
 
-            val origin = state.video?.playSources?.firstOrNull { it.key == sourceKey }
-                ?.episodes?.firstOrNull { it.index == episodeIndex }?.url ?: return@launch
-            playbackSessions.cast(origin, deviceId, media)
-                .onSuccess {
-                    playbackSessions.release(this@DetailViewModel)
-                    commit(DetailContract.Mutation.CastSheetChanged(visible = false))
-                    emitEffect(DetailContract.UiEffect.ShowMessage("已开始投屏"))
-                }
-                .onFailure { error ->
-                    playbackSessions.release(this@DetailViewModel)
-                    emitEffect(DetailContract.UiEffect.ShowMessage(error.message ?: "投屏失败"))
-                }
+                // The coordinator retains the origin through commit, even if this screen dismisses.
+                playbackSessions.cast(episode.url, deviceId, media)
+                    .onSuccess {
+                        if (!isActive || !isCurrentCastRequest(owner, target, episode)) return@onSuccess
+                        commit(DetailContract.Mutation.CastSheetChanged(visible = false))
+                        emitEffect(DetailContract.UiEffect.ShowMessage("已开始投屏"))
+                    }
+                    .onFailure { error ->
+                        if (isActive && isCurrentCastRequest(owner, target, episode)) {
+                            emitEffect(DetailContract.UiEffect.ShowMessage(error.message ?: "投屏失败"))
+                        }
+                    }
+            } finally {
+                playbackSessions.release(owner)
+                if (castPrepareOwner === owner) castPrepareOwner = null
+            }
         }
     }
+
+    private fun isCurrentCastRequest(owner: Any, target: EpisodeTarget, episode: PlayableEpisode): Boolean =
+        castPrepareOwner === owner && _uiState.value.pendingCastTarget == target && findEpisode(target) == episode
 
     private fun toggleCastPlayPause() {
         viewModelScope.launch {
@@ -311,10 +349,10 @@ class DetailViewModel @Inject constructor(
     }
 
     private fun stopCasting() {
+        dismissCastFlow()
         viewModelScope.launch {
             castController.stopCasting()
                 .onSuccess {
-                    commit(DetailContract.Mutation.CastSheetChanged(visible = false))
                     emitEffect(DetailContract.UiEffect.ShowMessage("已断开投屏"))
                 }
                 .onFailure { error ->
@@ -343,7 +381,7 @@ class DetailViewModel @Inject constructor(
 
     private fun clearVideo() {
         loadJob?.cancel()
-        playbackSessions.release(this)
+        dismissCastFlow()
         commit(DetailContract.Mutation.VideoCleared)
     }
 
@@ -437,11 +475,7 @@ class DetailViewModel @Inject constructor(
         _uiEffect.trySend(effect)
     }
 
-    private suspend fun buildCastMedia(sourceKey: String, episodeIndex: Int): CastMedia? {
-        val video = _uiState.value.video ?: return null
-        val source = video.playSources.firstOrNull { it.key == sourceKey } ?: return null
-        val episode = source.episodes.firstOrNull { it.index == episodeIndex }
-            ?: return null
+    private suspend fun buildCastMedia(video: Video, episode: PlayableEpisode, sourceKey: String): CastMedia? {
         if (!episode.isHls) return null
         val castUrl = withContext(Dispatchers.IO) {
             hlsPlaybackGateway.prepare(episode.url, HlsProxyTarget.Lan).getOrNull()?.playbackUrl
@@ -450,7 +484,7 @@ class DetailViewModel @Inject constructor(
         return CastMedia(
             url = castUrl,
             title = buildCastTitle(video, episode),
-            subtitle = source.key,
+            subtitle = sourceKey,
             imageUrl = video.picThumb?.takeIf { it.isNotBlank() }
                 ?: video.pic.takeIf { it.isNotBlank() }
                 ?: ""
@@ -466,49 +500,44 @@ class DetailViewModel @Inject constructor(
             .ifBlank { "iCinema" }
     }
 
-    private fun startCastSkipLoop() {
-        if (castSkipJob?.isActive == true) return
-        castSkipJob = viewModelScope.launch {
-            while (isActive && _uiState.value.castState.isCasting) {
-                snapCastOutOfAd()
+    private fun startCastProgressLoop() {
+        if (castProgressJob?.isActive == true) return
+        castProgressJob = viewModelScope.launch {
+            while (isActive && castController.state.value.isCasting) {
+                refreshCastPlayback()
                 delay(1_000L)
             }
         }
     }
 
-    private suspend fun snapCastOutOfAd() {
-        if (!_uiState.value.castState.isCasting) return
-        val episodeUrl = currentCastEpisodeUrl() ?: return
-        castController.refreshPlaybackPosition()
-        val positionMs = castController.state.value.currentPositionMs
-        val snapped = hlsPlaybackGateway.snapOutOfAd(episodeUrl, positionMs)
-        if (snapped == positionMs) {
-            lastAdSnapTargetMs = null
-            return
-        }
-        if (lastAdSnapTargetMs == snapped) return
-        lastAdSnapTargetMs = snapped
-        castController.seekTo(snapped)
-    }
+    private suspend fun refreshCastPlayback() = castProgressMutex.withLock {
+        val before = castController.state.value
+        if (!before.isCasting) return@withLock
+        val session = playbackSessions.activeCastSession()
+        if (castController.refreshPlaybackPosition().isFailure) return@withLock
+        if (!currentCoroutineContext().isActive || session == null) return@withLock
 
-    private fun currentCastEpisodeUrl(): String? {
-        val state = _uiState.value
-        val sourceKey = state.pendingCastSourceKey ?: state.selectedPlaySource
-        val episodeIndex = state.pendingCastEpisodeIndex ?: state.selectedEpisode
-        return state.video
-            ?.playSources
-            ?.firstOrNull { it.key == sourceKey }
-            ?.episodes
-            ?.let { eps ->
-                eps.firstOrNull { it.index == episodeIndex }
-            }
-            ?.url
+        val current = castController.state.value
+        if (current.mediaSessionId !== before.mediaSessionId || playbackSessions.activeCastSession() !== session) {
+            return@withLock
+        }
+        val positionMs = current.currentPositionMs
+        val snapped = hlsPlaybackGateway.snapOutOfAd(session.origin, positionMs)
+        if (snapped == positionMs) {
+            lastAdSnap = null
+            return@withLock
+        }
+        val snap = session.id to snapped
+        if (lastAdSnap != snap && castController.seekTo(snapped, current.mediaSessionId).isSuccess) {
+            lastAdSnap = snap
+        }
     }
 
     override fun onCleared() {
-        playbackSessions.release(this)
+        castRequestJob?.cancel()
+        castPrepareOwner?.let(playbackSessions::release)
         castDiscoveryJob?.cancel()
-        castSkipJob?.cancel()
+        castProgressJob?.cancel()
         super.onCleared()
     }
 }

@@ -2,6 +2,8 @@ package com.icinema.pages.category
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -26,7 +28,7 @@ class CategoryScreenTest {
             iCinemaTheme { CategoryContent(CategoryContract.UiState(error = "连接失败"), intents::add) }
         }
         compose.onNodeWithText("保存").assertIsNotEnabled()
-        compose.onNodeWithText("全选").assertIsNotEnabled()
+        compose.onNodeWithText("全选").assertDoesNotExist()
         compose.onNodeWithText("重试").performClick()
         compose.runOnIdle { assertEquals(listOf(CategoryContract.UiIntent.Load), intents) }
     }
@@ -42,6 +44,7 @@ class CategoryScreenTest {
     }
 
     @Test
+    @OptIn(ExperimentalTestApi::class)
     fun toolbarAndSystemBackShareDiscardConfirmation() {
         val intents = mutableListOf<CategoryContract.UiIntent>()
         compose.setContent {
@@ -51,7 +54,9 @@ class CategoryScreenTest {
         compose.onNodeWithText("放弃未保存的修改？").assertIsDisplayed()
         compose.runOnIdle { assertEquals(emptyList<CategoryContract.UiIntent>(), intents) }
         compose.onNodeWithText("继续编辑").performClick()
+        compose.waitUntilDoesNotExist(hasText("放弃未保存的修改？"), timeoutMillis = 5_000)
         Espresso.pressBack()
+        compose.waitUntilExactlyOneExists(hasText("放弃未保存的修改？"), timeoutMillis = 5_000)
         compose.onNodeWithText("放弃未保存的修改？").assertIsDisplayed()
         compose.onNodeWithText("放弃修改").performClick()
         compose.runOnIdle { assertEquals(listOf(CategoryContract.UiIntent.ExitWithoutSave), intents) }

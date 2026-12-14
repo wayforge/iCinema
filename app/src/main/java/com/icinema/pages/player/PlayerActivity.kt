@@ -7,9 +7,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -26,6 +24,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.icinema.pages.player.adfilter.HlsAdFilterActivity
+import com.icinema.ui.theme.ICinemaDesign
 import com.icinema.ui.theme.enableICinemaEdgeToEdge
 import com.icinema.ui.theme.iCinemaTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -80,12 +80,10 @@ class PlayerActivity : ComponentActivity() {
         val downloadTaskId = intent.getLongExtra(EXTRA_DOWNLOAD_TASK_ID, -1L).takeIf { it > 0L }
 
         setContent {
-            iCinemaTheme(darkTheme = true) {
+            iCinemaTheme {
                 Surface(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background),
-                    color = MaterialTheme.colorScheme.background
+                    modifier = Modifier.fillMaxSize(),
+                    color = ICinemaDesign.playerOverlay.canvas
                 ) {
                     val playerViewModel = viewModel<PlayerViewModel>()
                     PlayerScreen(
@@ -190,6 +188,7 @@ private fun PlayerScreen(
         player = viewModel.player,
         snackbarHostState = snackbarHostState,
         onBackClick = onBackClick,
-        onIntent = viewModel::handleIntent
+        onIntent = viewModel::handleIntent,
+        onOpenAdFilter = { HlsAdFilterActivity.start(activity) }
     )
 }

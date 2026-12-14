@@ -3,24 +3,19 @@ package com.icinema.pages.player.adfilter
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.view.View
+import android.widget.ImageView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -30,19 +25,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.DefaultTimeBar
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.R as PlayerUiR
 import com.icinema.data.network.NetworkStatus
 import com.icinema.pages.player.core.PlaybackMediaSourceFactory
 import com.icinema.pages.player.core.hls.HlsPlaybackGateway
+import com.icinema.pages.widgets.LibraryTopBar
+import com.icinema.ui.theme.ICinemaDesign
+import com.icinema.ui.theme.PlayerOverlayTokens
 import com.icinema.ui.theme.enableICinemaEdgeToEdge
 import com.icinema.ui.theme.iCinemaTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -85,9 +84,7 @@ class HlsAdClipPreviewActivity : ComponentActivity() {
         setContent {
             iCinemaTheme {
                 Surface(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .navigationBarsPadding(),
+                    modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
                     HlsAdClipPreviewScreen(
@@ -105,7 +102,6 @@ class HlsAdClipPreviewActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HlsAdClipPreviewScreen(
     title: String,
@@ -117,6 +113,7 @@ private fun HlsAdClipPreviewScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val overlay = ICinemaDesign.playerOverlay
     var playbackUrl by remember(playlistUrl, segmentUrl) { mutableStateOf<String?>(null) }
     var errorMessage by remember(playlistUrl, segmentUrl) { mutableStateOf<String?>(null) }
 
@@ -152,43 +149,39 @@ private fun HlsAdClipPreviewScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                }
-            )
+            LibraryTopBar(title, onBack)
         }
     ) { paddingValues ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .background(Color.Black),
+                .background(overlay.canvas),
             contentAlignment = Alignment.Center
         ) {
             when {
                 player != null -> AndroidView(
-                    factory = { viewContext ->
-                        PlayerView(viewContext).apply {
-                            useController = true
-                            this.player = player
-                        }
-                    },
+                    factory = { viewContext -> createAdClipPlayerView(viewContext, overlay).apply { this.player = player } },
                     update = { it.player = player },
                     modifier = Modifier.fillMaxSize()
                 )
-                errorMessage != null -> Text(errorMessage.orEmpty(), color = Color.White, modifier = Modifier.padding(20.dp))
-                else -> CircularProgressIndicator()
+                errorMessage != null -> Text(errorMessage.orEmpty(), color = overlay.content, modifier = Modifier.padding(20.dp))
+                else -> CircularProgressIndicator(color = overlay.action)
             }
         }
+    }
+}
+
+internal fun createAdClipPlayerView(context: Context, overlay: PlayerOverlayTokens): PlayerView = PlayerView(context).apply {
+    useController = true
+    setShowPreviousButton(false)
+    setShowNextButton(false)
+    findViewById<View>(PlayerUiR.id.exo_controls_background)?.setBackgroundColor(overlay.controlScrim.toArgb())
+    findViewById<ImageView>(PlayerUiR.id.exo_play_pause)?.setColorFilter(overlay.action.toArgb())
+    (findViewById<View>(PlayerUiR.id.exo_progress) as? DefaultTimeBar)?.apply {
+        setPlayedColor(overlay.action.toArgb())
+        setScrubberColor(overlay.action.toArgb())
+        setBufferedColor(overlay.secondaryContent.toArgb())
+        setUnplayedColor(overlay.track.toArgb())
     }
 }

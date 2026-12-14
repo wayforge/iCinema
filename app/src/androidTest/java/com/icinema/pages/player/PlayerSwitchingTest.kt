@@ -14,6 +14,7 @@ import com.google.gson.Gson
 import com.icinema.cast.CastController
 import com.icinema.cast.CastDevice
 import com.icinema.cast.CastMedia
+import com.icinema.cast.CastSessionId
 import com.icinema.cast.CastState
 import com.icinema.data.local.AppDatabase
 import com.icinema.data.local.dao.DownloadTaskDao
@@ -49,6 +50,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.Interceptor
@@ -210,6 +213,10 @@ class PlayerSwitchingTest {
         intent(PlayerContract.UiIntent.RepairDownload)
         try {
             segment.awaitEntered()
+            await { vm.uiState.value.downloadRepair == PlayerContract.DownloadRepair.Downloading }
+            intent(PlayerContract.UiIntent.SelectEpisode(0, "a", 1L))
+            intent(PlayerContract.UiIntent.SelectSource("a"))
+            assertEquals(PlayerContract.DownloadRepair.Downloading, vm.uiState.value.downloadRepair)
             val lock = async(Dispatchers.IO) { cache.withResourceLock(source) { runBlocking { manifest.hold() } } }
             manifest.awaitEntered()
             segment.release()
@@ -265,6 +272,33 @@ class PlayerSwitchingTest {
     }
 
     @Test
+    fun incompleteEarlyAndLateRecordsBothRestore() = runBlocking {
+        for ((episodeIndex, positionMs) in listOf(0 to 10_000L, 1 to 119_000L)) {
+            history.insert(PlaybackHistoryEntity(
+                videoId = 1L, videoName = "Video 1", videoPic = "", sourceKey = "a",
+                episodeIndex = episodeIndex, episodeTitle = "Episode $episodeIndex",
+                positionMs = positionMs, durationMs = 122_880L,
+                updatedAt = System.currentTimeMillis(), completed = false
+            ))
+            load(episode = episodeIndex)
+            assertEquals(positionMs, vm.uiState.value.resumePositionMs)
+        }
+    }
+
+    @Test
+    fun selectingThePlayingEpisodeKeepsThePlayerItemAndClock() = runBlocking {
+        load()
+        seekPaused(24_000L)
+        val mediaId = onMain { vm.player.currentMediaItem!!.mediaId }
+        intent(PlayerContract.UiIntent.SelectEpisode(0))
+        settle()
+        onMain {
+            assertEquals(mediaId, vm.player.currentMediaItem!!.mediaId)
+            assertEquals(24_000L, vm.player.currentPosition)
+        }
+    }
+
+    @Test
     fun lateVideoLoadCannotReplaceTheNewVideoOrItsPlayerItem() = runBlocking {
         val oldLoad = biz.gateLoad(1L)
         intent(PlayerContract.UiIntent.Load(1L, "a", 0))
@@ -288,6 +322,135 @@ class PlayerSwitchingTest {
         oldResume.awaitReturned()
         settle()
         assertPlayingIdentity(1L, "a", 2)
+    }
+
+    @Test
+    fun outgoingEpisodeRecoveryCannotCancelAnExplicitSelection() = runBlocking {
+        missingSegmentStatus = 403
+        load()
+        val pending = biz.gateResume(1L, "a", 1)
+        try {
+            intent(PlayerContract.UiIntent.SelectEpisode(1))
+            pending.awaitEntered()
+            seekPaused(79_000L)
+            await { onMain { vm.player.playerError != null } || renewedPlaylists.get() > 0 }
+            pending.release()
+            awaitPrepared(1L, "a", 1)
+            assertEquals(0, renewedPlaylists.get())
+        } finally {
+            pending.release()
+        }
+    }
+
+    @Test
+    fun selectingTheDisplayedEpisodeCanCancelAPendingSwitch() = runBlocking {
+        load()
+        seekPaused(24_000L)
+        val mediaId = onMain { vm.player.currentMediaItem!!.mediaId }
+        val checkpoint = biz.gateNextWrite()
+        val pending = biz.gateResume(1L, "a", 1)
+        intent(PlayerContract.UiIntent.SelectEpisode(1))
+        pending.awaitEntered()
+        checkpoint.awaitEntered()
+        intent(PlayerContract.UiIntent.SelectEpisode(0))
+        pending.release()
+        pending.awaitReturned()
+        await { ingest.activeRoot() == origin(1L, "a", 0) }
+        settle()
+        assertPlayingIdentity(1L, "a", 0)
+        onMain {
+            assertEquals(mediaId, vm.player.currentMediaItem!!.mediaId)
+            assertEquals(24_000L, vm.player.currentPosition)
+            assertFalse(vm.player.playWhenReady)
+        }
+        checkpoint.release()
+    }
+
+    @Test
+    fun cancelledCastReplacementPublishesAndSavesTheConfirmedEpisode() = runBlocking {
+        load()
+        startCasting()
+        cast.setPosition(20_000L, 122_880L)
+        val replacement = Gate()
+        val pending = biz.gateResume(1L, "a", 2)
+        cast.nextCommit = replacement
+        try {
+            intent(PlayerContract.UiIntent.SelectEpisode(1))
+            replacement.awaitEntered()
+            await { onMain { vm.player.playbackState == Player.STATE_READY } }
+            assertEquals(PlayerContract.PresentedEpisode("a", 0), vm.uiState.value.presentedEpisode)
+            intent(PlayerContract.UiIntent.SeekTo(99_000L))
+            withTimeout(TIMEOUT_MS) { cast.seekQueued.await() }
+            intent(PlayerContract.UiIntent.SelectEpisode(2))
+            pending.awaitEntered()
+            replacement.release()
+            await { cast.state.value.currentMediaTitle.contains("Episode 1") }
+            withTimeout(TIMEOUT_MS) { cast.seekReturned.await() }
+            assertTrue(cast.state.value.currentPositionMs != 99_000L)
+            cast.setPosition(72_000L, 122_880L)
+            intent(PlayerContract.UiIntent.OnLifecycleStop)
+            await { history.getPlaybackHistory(1L, "a", 1)?.positionMs == 72_000L }
+            assertEquals(20_000L, history.getPlaybackHistory(1L, "a", 0)?.positionMs)
+            assertEquals(PlayerContract.PresentedEpisode("a", 1), vm.uiState.value.presentedEpisode)
+        } finally {
+            replacement.release()
+            pending.release()
+        }
+    }
+
+    @Test
+    fun reselectingThePausedTvEpisodeAfterRejectedReplacementKeepsItsSessionAndClock() = runBlocking {
+        load()
+        startCasting()
+        cast.state.value = cast.state.value.copy(isPlaying = false, currentPositionMs = 31_000L)
+        val session = cast.state.value.mediaSessionId
+        val replacement = Gate()
+        cast.nextCommit = replacement
+        cast.rejectNext = true
+        try {
+            intent(PlayerContract.UiIntent.SelectEpisode(1))
+            replacement.awaitEntered()
+            assertEquals(31_000L, vm.progress.value.positionMs)
+            assertTrue(vm.progress.value.durationMs > 31_000L)
+            replacement.release()
+            withTimeout(TIMEOUT_MS) { cast.rejected.await() }
+            intent(PlayerContract.UiIntent.SelectEpisode(0, "a", 1L))
+            await { vm.uiState.value.selectedEpisodeIndex == 0 }
+            settle()
+            assertEquals(session, cast.state.value.mediaSessionId)
+            assertEquals(31_000L, cast.state.value.currentPositionMs)
+            assertFalse(cast.state.value.isPlaying)
+        } finally {
+            replacement.release()
+        }
+    }
+
+    @Test
+    fun reselectingPausedTvEpisodeRestoresItsClockIfTheReplacementAlreadySentItsUri() = runBlocking {
+        load()
+        startCasting()
+        cast.state.value = cast.state.value.copy(isPlaying = false, currentPositionMs = 31_000L)
+        val write = biz.gateNextWrite()
+        val replacement = Gate()
+        cast.nextCommit = replacement
+        try {
+            intent(PlayerContract.UiIntent.SelectEpisode(1))
+            replacement.awaitEntered()
+            write.awaitEntered()
+            intent(PlayerContract.UiIntent.SelectEpisode(2))
+            await { vm.uiState.value.selectedEpisodeIndex == 2 && !vm.uiState.value.isPreparing }
+            intent(PlayerContract.UiIntent.SelectEpisode(0, "a", 1L))
+            replacement.release()
+            withTimeout(TIMEOUT_MS) { cast.commits.first { it >= 3 } }
+            val restored = cast.state.value
+            assertTrue(restored.currentMediaTitle.contains("Episode 0"))
+            assertEquals(31_000L, restored.currentPositionMs)
+            assertFalse(restored.isPlaying)
+            await { vm.uiState.value.presentedEpisode == PlayerContract.PresentedEpisode("a", 0) }
+        } finally {
+            write.release()
+            replacement.release()
+        }
     }
 
     @Test
@@ -446,6 +609,7 @@ class PlayerSwitchingTest {
         assertEquals(videoId, vm.uiState.value.videoId)
         assertEquals(source, vm.uiState.value.selectedSourceKey)
         assertEquals(episode, vm.uiState.value.selectedEpisodeIndex)
+        assertEquals(PlayerContract.PresentedEpisode(source, episode), vm.uiState.value.presentedEpisode)
         assertEquals(origin(videoId, source, episode), vm.uiState.value.currentEpisode?.url)
         assertEquals(origin(videoId, source, episode), vm.player.currentMediaItem?.localConfiguration?.uri?.getQueryParameter("u"))
         assertEquals(origin(videoId, source, episode), ingest.activeRoot())
@@ -577,14 +741,31 @@ class PlayerSwitchingTest {
 
     private class FixtureCastController : CastController {
         override val state = MutableStateFlow(CastState())
+        val commits = MutableStateFlow(0)
+        private val transport = Mutex()
+        var nextCommit: Gate? = null
+        var rejectNext = false
+        val rejected = CompletableDeferred<Unit>()
+        val seekQueued = CompletableDeferred<Unit>()
+        val seekReturned = CompletableDeferred<Unit>()
         override suspend fun startDiscovery(timeoutMs: Long) = Unit
-        override suspend fun cast(deviceId: String, media: CastMedia): Result<Unit> {
-            state.value = state.value.copy(
-                connectedDevice = CastDevice(deviceId, "Fixture TV"),
-                isCasting = true, isPlaying = true,
-                currentPositionMs = media.positionMs, durationMs = media.durationMs
-            )
-            return Result.success(Unit)
+        override suspend fun cast(deviceId: String, media: CastMedia): Result<Unit> = transport.withLock {
+            withContext(NonCancellable) {
+                nextCommit.also { nextCommit = null }?.hold()
+                if (rejectNext) {
+                    rejectNext = false
+                    rejected.complete(Unit)
+                    return@withContext Result.failure(IllegalStateException("Fixture TV rejected URI"))
+                }
+                state.value = state.value.copy(
+                    connectedDevice = CastDevice(deviceId, "Fixture TV"),
+                    isCasting = true, isPlaying = media.playWhenReady,
+                    currentPositionMs = media.positionMs, durationMs = media.durationMs,
+                    currentMediaTitle = media.title, currentMediaSubtitle = media.subtitle, mediaSessionId = media.sessionId
+                )
+                commits.value += 1
+                Result.success(Unit)
+            }
         }
         fun setPosition(positionMs: Long, durationMs: Long) {
             state.value = state.value.copy(currentPositionMs = positionMs, durationMs = durationMs)
@@ -592,9 +773,24 @@ class PlayerSwitchingTest {
         override suspend fun refreshPlaybackPosition() = Result.success(Unit)
         override suspend fun play() = Result.success(Unit)
         override suspend fun pause() = Result.success(Unit)
-        override suspend fun seekTo(positionMs: Long): Result<Unit> {
-            state.value = state.value.copy(currentPositionMs = positionMs)
-            return Result.success(Unit)
+        override suspend fun seekTo(positionMs: Long) = seek(positionMs, expected = null, qualified = false)
+        override suspend fun seekTo(positionMs: Long, expectedSession: CastSessionId?) =
+            seek(positionMs, expectedSession, qualified = true)
+
+        private suspend fun seek(positionMs: Long, expected: CastSessionId?, qualified: Boolean): Result<Unit> {
+            seekQueued.complete(Unit)
+            try {
+                return transport.withLock {
+                    if (qualified && state.value.mediaSessionId !== expected) {
+                        Result.failure(IllegalStateException("Fixture session changed"))
+                    } else {
+                        setPosition(positionMs, state.value.durationMs)
+                        Result.success(Unit)
+                    }
+                }
+            } finally {
+                seekReturned.complete(Unit)
+            }
         }
         override suspend fun stopCasting(): Result<Long?> {
             val position = state.value.currentPositionMs

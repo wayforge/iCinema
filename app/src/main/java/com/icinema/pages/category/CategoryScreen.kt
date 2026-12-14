@@ -12,12 +12,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -83,10 +82,6 @@ internal fun CategoryContent(
     Scaffold(
         topBar = {
             LibraryTopBar("首页分类", requestExit) {
-                val allSelected = state.categories.isNotEmpty() && state.editingCategoryIds.size == state.categories.size
-                TextButton(onClick = { onIntent(CategoryContract.UiIntent.ToggleSelectAll) }, enabled = state.canEdit) {
-                    Text(if (allSelected) "全不选" else "全选")
-                }
                 TextButton(onClick = { onIntent(CategoryContract.UiIntent.SaveAndExit) }, enabled = state.canEdit) { Text("保存") }
             }
         },
@@ -106,12 +101,16 @@ internal fun CategoryContent(
             else -> LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("已显示 ${state.editingCategoryIds.size} / ${state.categories.size} 个分类", style = MaterialTheme.typography.titleSmall)
                         Text("选择首页中显示的分类，关闭全部分类后仍可搜索影片。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val allSelected = state.editingCategoryIds.size == state.categories.size
+                        TextButton(onClick = { onIntent(CategoryContract.UiIntent.ToggleSelectAll) }, enabled = state.canEdit) {
+                            Text(if (allSelected) "全不选" else "全选")
+                        }
                     }
                 }
                 if (state.isLoading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
@@ -121,10 +120,9 @@ internal fun CategoryContent(
                 }
                 items(state.categories, key = { it.id }) { category ->
                     val selected = category.id in state.editingCategoryIds
-                    Card(
+                    Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                        color = MaterialTheme.colorScheme.background
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth()
@@ -142,6 +140,7 @@ internal fun CategoryContent(
                             Switch(checked = selected, onCheckedChange = null, enabled = state.canEdit)
                         }
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
         }

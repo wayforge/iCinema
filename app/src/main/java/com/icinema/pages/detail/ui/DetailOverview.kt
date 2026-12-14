@@ -1,83 +1,79 @@
 package com.icinema.pages.detail.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.ui.Alignment
-import com.icinema.domain.model.PlayableEpisode
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.icinema.domain.model.PlayableEpisode
 import com.icinema.domain.model.Video
+import com.icinema.domain.model.WatchHistoryItem
 import com.icinema.pages.cleanHtmlContent
-import com.icinema.pages.widgets.PosterArt
+import com.icinema.ui.components.ICinemaButtonVariant
+import com.icinema.ui.components.ICinemaPoster
+import com.icinema.ui.components.ICinemaPrimaryButton
+import com.icinema.ui.components.ICinemaSectionHeader
 
 @Composable
 internal fun DetailHeroSection(
     video: Video,
     currentSource: String?,
     selectedEpisode: PlayableEpisode?,
-    hasPlaybackHistory: Boolean,
     onOpenCurrentEpisode: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    history: WatchHistoryItem? = null
 ) {
     val canPlay = selectedEpisode != null && currentSource != null
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Row(modifier = Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            PosterArt(video.picThumb?.takeIf { it.isNotBlank() } ?: video.pic,
-                Modifier.width(96.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val matchingHistory = history?.takeIf {
+        it.videoId == video.id && it.sourceKey == currentSource && it.episodeIndex == selectedEpisode?.index
+    }
+    val resumePosition = matchingHistory?.takeUnless { it.completed }?.positionMs?.takeIf { it > 0L }
+    val isNextAfterCompletion = history?.completed == true && history.videoId == video.id &&
+        history.sourceKey == currentSource && video.playSources.firstOrNull { it.key == currentSource }
+            ?.episodes?.firstOrNull { it.index > history.episodeIndex }?.index == selectedEpisode?.index
+    val label = when {
+        !canPlay -> "暂无可用片源"
+        matchingHistory?.completed == true -> "已看完 · ${selectedEpisode.title}"
+        resumePosition != null -> "续播${selectedEpisode.title}"
+        isNextAfterCompletion -> "播放${selectedEpisode.title}"
+        else -> "立即播放"
+    }
+    val time = resumePosition?.let {
+        val seconds = it / 1000
+        "%02d:%02d".format(seconds / 60, seconds % 60)
+    }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val stacked = maxWidth < 320.dp || LocalDensity.current.fontScale >= 1.8f
+        val info: @Composable () -> Unit = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(video.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text(
-                    listOfNotNull(video.year?.takeIf { it.isNotBlank() }, video.area?.takeIf { it.isNotBlank() },
-                        video.typeName?.takeIf { it.isNotBlank() }).joinToString(" · "),
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                video.total?.takeIf { it > 0 }?.let {
-                    Text("共 $it 集", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (canPlay) {
-                    Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(8.dp)) {
-                        Text("可播放", style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                    }
-                }
+                Text(listOfNotNull(video.year?.takeIf(String::isNotBlank), video.area?.takeIf(String::isNotBlank),
+                    video.typeName?.takeIf(String::isNotBlank)).joinToString(" · "),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(video.total?.takeIf { it > 0 }?.let { "共 $it 集" } ?: "影片详情",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                ICinemaPrimaryButton(label, onOpenCurrentEpisode, enabled = canPlay,
+                    supportingLabel = time, variant = ICinemaButtonVariant.Compact,
+                    modifier = Modifier.fillMaxWidth())
             }
         }
-        }
-        Button(onClick = onOpenCurrentEpisode, enabled = canPlay,
-            shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-            Icon(Icons.Filled.PlayArrow, contentDescription = null)
-            Text(if (!canPlay) "暂无可用片源" else if (hasPlaybackHistory) "继续播放" else "立即播放",
-                style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 8.dp))
-            if (canPlay) {
-                Text(selectedEpisode.title, modifier = Modifier.weight(1f).padding(start = 16.dp),
-                    style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (stacked) {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                ICinemaPoster(video.picThumb?.takeIf(String::isNotBlank) ?: video.pic, "",
+                    Modifier.size(96.dp, 144.dp))
+                info()
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                ICinemaPoster(video.picThumb?.takeIf(String::isNotBlank) ?: video.pic, "",
+                    Modifier.size(96.dp, 144.dp))
+                Box(Modifier.weight(1f)) { info() }
             }
         }
     }
@@ -86,19 +82,20 @@ internal fun DetailHeroSection(
 @Composable
 internal fun DetailDescription(video: Video, modifier: Modifier = Modifier) {
     var expanded by rememberSaveable(video.id) { mutableStateOf(false) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            SectionTitle("剧情简介")
-            TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起简介" else "展开简介") }
-        }
-        Text(video.content?.cleanHtmlContent().orEmpty().ifBlank { "暂无简介" },
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
-        if (expanded) {
-            listOfNotNull(video.director?.takeIf { it.isNotBlank() }?.let { "导演：$it" },
-                video.actor?.takeIf { it.isNotBlank() }?.let { "主演：$it" }).forEach {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
+    val synopsis = video.content?.cleanHtmlContent().orEmpty().ifBlank { "暂无简介" }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ICinemaSectionHeader("剧情简介", "展开简介", { expanded = true })
+        Text(synopsis, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+    if (expanded) {
+        AlertDialog(onDismissRequest = { expanded = false }, title = { Text("剧情简介") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(synopsis)
+                    video.director?.takeIf(String::isNotBlank)?.let { Text("导演：$it") }
+                    video.actor?.takeIf(String::isNotBlank)?.let { Text("主演：$it") }
+                }
+            }, confirmButton = { TextButton(onClick = { expanded = false }) { Text("关闭简介") } })
     }
 }

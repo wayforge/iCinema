@@ -9,6 +9,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.regex.PatternSyntaxException
 import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -24,7 +25,7 @@ class HlsAdFilterViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(HlsAdFilterContract.UiState())
     val uiState: StateFlow<HlsAdFilterContract.UiState> = _uiState.asStateFlow()
 
-    private val _uiEffect = Channel<HlsAdFilterContract.UiEffect>()
+    private val _uiEffect = Channel<HlsAdFilterContract.UiEffect>(Channel.BUFFERED)
     val uiEffect: Flow<HlsAdFilterContract.UiEffect> = _uiEffect.receiveAsFlow()
 
     fun handleIntent(intent: HlsAdFilterContract.UiIntent) {
@@ -41,7 +42,7 @@ class HlsAdFilterViewModel @Inject constructor(
     }
 
     private fun loadRules() {
-        _uiState.value = HlsAdFilterContract.UiState(
+        _uiState.value = _uiState.value.copy(
             rules = adRuleStore.loadRules().map { it.toUiItem() },
             detectedSegments = adRuleStore.loadDetectedSegments().map { it.toUiItem() }
         )
@@ -103,9 +104,16 @@ class HlsAdFilterViewModel @Inject constructor(
             urlPattern = intent.urlPattern
         ).onSuccess {
             loadRules()
+            _uiState.value = _uiState.value.copy(
+                saveError = null, invalidPattern = false, savedRevision = _uiState.value.savedRevision + 1
+            )
             emitEffect(HlsAdFilterContract.UiEffect.ShowMessage("已保存广告规则"))
         }.onFailure { error ->
-            emitEffect(HlsAdFilterContract.UiEffect.ShowMessage(error.message ?: "保存广告规则失败"))
+            val invalidPattern = error is PatternSyntaxException
+            _uiState.value = _uiState.value.copy(
+                invalidPattern = invalidPattern,
+                saveError = if (invalidPattern) null else error.message ?: "保存广告规则失败"
+            )
         }
     }
 

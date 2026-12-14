@@ -164,12 +164,16 @@ internal fun HistoryContent(
                     TextButton(onClick = onRetry) { Text("重试") }
                 }
                 items(state.items, key = { it.id }) { item ->
-                    val progressLabel = if (item.completed) "已看完" else "已观看 ${(item.progress * 100).toInt()}%"
+                    val progressLabel = when {
+                        item.completed -> "已看完"
+                        item.durationMs > 0 -> "已观看 ${(item.progress * 100).toInt()}%"
+                        else -> "已有观看记录"
+                    }
                     LibraryMediaRow(
                         imageUrl = item.videoPic,
                         title = item.videoName,
                         subtitle = listOf(item.episodeTitle, progressLabel, "查看详情").filter { it.isNotBlank() }.joinToString(" · "),
-                        progress = if (item.completed) 1f else item.progress,
+                        progress = if (item.completed) 1f else item.progress.takeIf { item.durationMs > 0 },
                         onClick = { onOpenDetail(item.videoId) },
                         trailing = {
                             IconButton(onClick = { pendingDeleteId = item.id }) {

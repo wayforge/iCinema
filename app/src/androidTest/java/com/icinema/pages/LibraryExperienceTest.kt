@@ -1,5 +1,8 @@
 package com.icinema.pages
 
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasText
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
@@ -97,6 +100,7 @@ class LibraryExperienceTest {
     }
 
     @Test
+    @OptIn(ExperimentalTestApi::class)
     fun historyKeepsRowsAfterRefreshFailureAndConfirmsClearAll() {
         var cleared = 0
         var retries = 0
@@ -111,6 +115,7 @@ class LibraryExperienceTest {
         compose.onNodeWithText("清空").performClick()
         compose.runOnIdle { assertEquals(0, cleared) }
         compose.onNodeWithText("取消").performClick()
+        compose.waitUntilDoesNotExist(hasText("清空观看历史？"), timeoutMillis = 5_000)
         compose.onNodeWithText("清空").performClick()
         compose.onAllNodesWithText("清空").onLast().performClick()
         compose.runOnIdle { assertEquals(1, cleared) }
@@ -134,6 +139,7 @@ class LibraryExperienceTest {
     }
 
     @Test
+    @OptIn(ExperimentalTestApi::class)
     fun clearingDownloadAndCacheHasExplicitMenuAndConfirmation() {
         val intents = mutableListOf<DownloadContract.UiIntent>()
         compose.setContent {
@@ -149,6 +155,9 @@ class LibraryExperienceTest {
         compose.onNodeWithContentDescription("更多操作").performClick()
         compose.onNodeWithText("清空下载与缓存").performClick()
         compose.runOnIdle { assertEquals(listOf(DownloadContract.UiIntent.RequestClearAll), intents) }
+        // The closing menu still owns the window while the confirmation dialog appears.
+        compose.waitUntilDoesNotExist(hasText("清空下载与缓存"), timeoutMillis = 5_000)
+        compose.onNodeWithText("清空下载与缓存？").assertIsDisplayed()
         compose.onNodeWithText("清空").performClick()
         compose.runOnIdle { assertEquals(DownloadContract.UiIntent.ConfirmClearAll, intents.last()) }
     }
@@ -182,6 +191,38 @@ class LibraryExperienceTest {
         compose.onNodeWithText("继续").assertDoesNotExist()
         compose.onNodeWithText("暂停").performClick()
         compose.runOnIdle { assertEquals(true, paused) }
+    }
+
+    @Test
+    fun partialOfflineDownloadStaysWithUnfinishedTasksAndKeepsItsActions() {
+        val intents = mutableListOf<DownloadContract.UiIntent>()
+        compose.setContent {
+            iCinemaTheme {
+                DownloadContent(
+                    DownloadContract.UiState(isLoading = false, isOffline = true, tasks = listOf(
+                        task.copy(id = 12, videoName = "完整影片", status = DownloadTask.STATUS_COMPLETED, progress = 100),
+                        task.copy(videoName = "部分影片", status = DownloadTask.STATUS_COMPLETED)
+                    )), {}, intents::add
+                )
+            }
+        }
+        compose.onNodeWithText("未完成").assertIsDisplayed()
+        compose.onNodeWithText("下载未完成 · 50%").assertIsDisplayed()
+        compose.onNodeWithText("播放已缓存片段").performScrollTo().performClick()
+        compose.onNodeWithText("联网后继续").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(DownloadContract.UiIntent.Play(11), DownloadContract.UiIntent.Resume(11)), intents)
+        }
+    }
+
+    @Test
+    fun unknownHistoryDurationDoesNotInventZeroPercent() {
+        compose.setContent {
+            iCinemaTheme {
+                HistoryContent(HistoryContract.UiState(items = listOf(history.copy(durationMs = 0))), {}, {}, {}, {}, {})
+            }
+        }
+        compose.onNodeWithText("第四集 · 已有观看记录 · 查看详情").assertIsDisplayed()
     }
 
     @Test
