@@ -48,6 +48,7 @@ private fun HomeShellPreview(selectedTab: HomeTab) {
             onClearSearchHistory = {},
             onClearRecentSearchVideos = {},
             onOpenCategoryEditor = {},
+            onOpenAdFilter = {},
             onOpenHistory = {},
             onOpenFavorite = {},
             onOpenDownloads = {},

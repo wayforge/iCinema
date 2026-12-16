@@ -23,6 +23,7 @@ fun HomeScreen(
     onVideoClick: (Long) -> Unit,
     onContinueWatchingClick: (Long, String, Int) -> Unit,
     onOpenCategoryEditor: () -> Unit,
+    onOpenAdFilter: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenFavorite: () -> Unit,
     onOpenDownloads: () -> Unit
@@ -99,6 +100,7 @@ fun HomeScreen(
             viewModel.handleIntent(HomeContract.UiIntent.ClearRecentSearchVideos)
         },
         onOpenCategoryEditor = onOpenCategoryEditor,
+        onOpenAdFilter = onOpenAdFilter,
         onOpenHistory = onOpenHistory,
         onOpenFavorite = onOpenFavorite,
         onOpenDownloads = onOpenDownloads,

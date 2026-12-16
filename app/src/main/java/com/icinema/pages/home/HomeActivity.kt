@@ -25,6 +25,7 @@ import com.icinema.pages.download.DownloadActivity
 import com.icinema.pages.favorite.FavoriteActivity
 import com.icinema.pages.history.HistoryActivity
 import com.icinema.pages.player.PlayerActivity
+import com.icinema.pages.player.adfilter.HlsAdFilterActivity
 import com.icinema.ui.brand.FoldedFilmSplash
 import com.icinema.ui.brand.areSystemAnimationsEnabled
 import com.icinema.ui.brand.shouldAnimateBrandLaunch
@@ -140,6 +141,9 @@ class HomeActivity : ComponentActivity() {
                                 },
                                 onOpenCategoryEditor = {
                                     categoryEditorLauncher.launch(CategoryActivity.start(this@HomeActivity))
+                                },
+                                onOpenAdFilter = {
+                                    HlsAdFilterActivity.start(this@HomeActivity)
                                 },
                                 onOpenHistory = {
                                     HistoryActivity.start(this@HomeActivity)

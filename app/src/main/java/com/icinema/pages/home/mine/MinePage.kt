@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Rule
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +41,7 @@ internal fun MinePage(
     onOpenFavorite: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenCategoryEditor: () -> Unit,
+    onOpenAdFilter: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -63,6 +65,7 @@ internal fun MinePage(
             }
             item { ICinemaSectionHeader("偏好", modifier = Modifier.padding(top = ICinemaDesign.spacing.lg)) }
             item { LibraryEntry("首页分类", "选择常看的内容分类", Icons.Outlined.Tune, onOpenCategoryEditor) }
+            item { LibraryEntry("广告过滤规则", "查看已标记规则与最近识别记录", Icons.Outlined.Rule, onOpenAdFilter) }
         }
     }
 }

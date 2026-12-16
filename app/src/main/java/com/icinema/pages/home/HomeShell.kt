@@ -56,6 +56,7 @@ internal fun HomeShell(
     onLoadMoreDiscover: (Int?) -> Unit,
     onLoadMoreSearch: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenAdFilter: () -> Unit = {},
     castController: @Composable () -> Unit = {}
 ) {
     val tabStateHolder = rememberSaveableStateHolder()
@@ -147,6 +148,7 @@ internal fun HomeShell(
                         onOpenFavorite = onOpenFavorite,
                         onOpenDownloads = onOpenDownloads,
                         onOpenCategoryEditor = onOpenCategoryEditor,
+                        onOpenAdFilter = onOpenAdFilter,
                         modifier = Modifier.fillMaxSize().padding(paddingValues).consumeWindowInsets(paddingValues)
                     )
                 }
