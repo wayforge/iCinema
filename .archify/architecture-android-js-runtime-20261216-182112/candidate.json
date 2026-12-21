@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Android JS 插件：技术组件与两层调用桥",
+    "locale": "zh-CN",
+    "output": ".archify/architecture-android-js-runtime-20261216-182112/architecture.html",
+    "quality_profile": "showcase"
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    {
+      "id": "app", "type": "frontend", "label": "Compose / ViewModel", "sublabel": "Kotlin · 协程 / Dispatchers.IO",
+      "explanation": "负责页面和调用意图，例如搜索关键词。阻塞 FFI 放在 Dispatchers.IO；协程取消转成 Request.cancel()。业务结果由 JSON 映射为 UI 状态。"
+    },
+    {
+      "id": "ffi", "type": "backend", "label": "UniFFI + JNA", "sublabel": "Kotlin 绑定 → libcore.so",
+      "explanation": "第一层桥：Kotlin 与 Rust 之间的外部函数接口。UniFFI 生成 Kotlin API 和数据转换代码，文档指定的 Kotlin 后端通过 JNA 调用动态库导出的 FFI。它负责跨语言调用，不执行插件、不解析 HTML。",
+      "href": "search-sequence.html"
+    },
+    {
+      "id": "runtime", "type": "backend", "label": "Rust 插件运行时", "sublabel": "暖池 / 串行锁 / 取消 / 安装",
+      "explanation": "core-runtime 管理插件生命周期。每插件串行、跨插件并行；最多 6 个引擎，4 个常驻暖 worker。冷启动通过 rquickjs 创建 Runtime 和 Context，加载脚本；错误、取消、超时后丢弃实例。安装时检查 manifest、SHA-256 和版本，事务提交。"
+    },
+    {
+      "id": "js", "type": "backend", "label": "QuickJS + JS 插件", "sublabel": "C 引擎 · Rust 用 rquickjs 绑定",
+      "explanation": "每插件独立 JS 堆，通常仍在 App 同一进程。注入顺序是 bootstrap → polyfills（DOMParser / URL）→ Host 共享运行时 → 站点插件。插件实现 search / feed / detail 等方法，负责构造站点请求、解析 HTML/JSON、转换结果。宿主驱动 Promise jobs 和定时器。"
+    },
+    {
+      "id": "bridge", "type": "security", "label": "JS ↔ 原生能力桥", "sublabel": "__hostCall(op, argsJson)",
+      "explanation": "第二层桥：JS 与原生宿主之间的受限函数调用。只允许 request / crypto / cookies / persist 等白名单操作；身份按引擎实例绑定。JSON 封装参数和结果。插件调用 this.http，不会直接获得系统 socket、任意文件或 WebView 脚本执行权限。"
+    },
+    {
+      "id": "http", "type": "backend", "label": "core-net 原生 HTTP", "sublabel": "共享客户端 / rustls / Cookie 分区",
+      "explanation": "承担真正的 HTTP I/O、TLS、域名授权、重定向校验、按插件分区的 Cookie、响应限长和重试。普通通道是原生网络；浏览器回退仅限文档列出的可重放请求和错误条件。纯 Kotlin 路线可用 OkHttp。"
+    },
+    {
+      "id": "webview", "type": "frontend", "label": "Android WebView", "sublabel": "Kotlin 回调 · 浏览器验证 / 回退",
+      "explanation": "仅在满足回退条件或用户需要完成验证时使用浏览器环境。通过 UniFFI callback interface 与 Rust 通信，支持 requestId、cancelRequest 和 closeSession。最终 URL 和响应仍需原生复核。文档要求按插件隔离会话，但 Android 的具体 Cookie 隔离方案仍需补全。"
+    },
+    {
+      "id": "site", "type": "external", "label": "内容站点", "sublabel": "公网 HTTPS · 返回 HTML / JSON",
+      "explanation": "实际第三方服务器。它不是插件运行位置；插件脚本在手机本地 QuickJS 执行，只通过宿主网络能力访问被授权的站点。"
+    },
+    {
+      "id": "storage", "type": "database", "label": "App 私有文件", "sublabel": "插件 JS / 注册表 / 加密状态",
+      "explanation": "core-storage 管理 source_state_{key}.json 和 sources.json 等文件。store.set 更新内存并合并持久化；flush 确认落盘，使用临时文件、fsync 和原子 rename。32 字节数据密钥由 Android Keystore 背书保护。这份规范不依赖 Room。"
+    },
+    {
+      "id": "repository", "type": "external", "label": "静态插件仓库", "sublabel": "index.json / UTF-8 JS / SHA-256",
+      "explanation": "分发站点规则脚本。安装流程包含无能力预览、用户确认、元数据与版本检查、初始化成功后事务提交。运行时读取并执行 JS，因此站点规则更新不需要重新编译 APK；原生核心能力变化仍需发版。SHA-256 本身不证明发布者身份。"
+    }
+  ],
+  "connections": [
+    { "id": "app-ffi", "from": "app", "to": "ffi", "label": "IO 调用", "variant": "emphasis" },
+    { "id": "ffi-runtime", "from": "ffi", "to": "runtime", "label": "FFI", "variant": "emphasis" },
+    { "id": "runtime-js", "from": "runtime", "to": "js", "label": "加载 / 调用", "variant": "emphasis" },
+    { "id": "js-bridge", "from": "js", "to": "bridge", "label": "JSON dispatch", "variant": "emphasis" },
+    { "id": "bridge-http", "from": "bridge", "to": "http", "label": "request", "variant": "emphasis" },
+    { "id": "http-site", "from": "http", "to": "site", "label": "授权 HTTPS", "variant": "emphasis" },
+    { "id": "http-browser", "from": "http", "to": "webview", "label": "符合条件回退" },
+    { "id": "browser-site", "from": "webview", "to": "site", "label": "浏览器请求" },
+    { "id": "bridge-storage", "from": "bridge", "to": "storage", "label": "persist" },
+    { "id": "runtime-storage", "from": "runtime", "to": "storage", "label": "脚本 / 状态" },
+    { "id": "runtime-repository", "from": "runtime", "to": "repository", "label": "下载校验 JS" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "先分清两层桥", "items": ["Kotlin ↔ Rust：UniFFI 生成绑定，JNA 调用 .so。", "JS ↔ 原生：rquickjs 注册 __hostCall，JSON 白名单能力分发。", "QuickJS 是 C 引擎；rquickjs 是 Rust 对它的绑定。"] },
+    { "dot": "emerald", "title": "插件只写站点业务", "items": ["search / feed / detail 等：拼 URL → this.http → DOMParser 或 JSON 解析 → 标准结果。", "网络、Cookie、存储、加密、权限和执行预算由宿主维护。", "QuickJS 不带 DOM、fetch 或浏览器事件循环：polyfills 与宿主泵补齐所需能力。"] },
+    { "dot": "amber", "title": "图的范围与来源", "items": ["依据 https://dpaste.com/67R9T9ZMQ.txt 第 2、4—9 节绘制；是文档架构，不代表当前仓库已有实现。", "图采用文档推荐 Rust 路线；纯 Kotlin + QuickJS JNI 是替代路线，无须同时引入 Rust 与 JNI 封装。", "主调用箭头省略结果回程；点击 UniFFI 节点查看搜索时序。媒体通道与详细资源预算未展开。", "Runtime 是 JS 堆隔离，不是 OS 进程沙箱；WebView 运行进程由平台决定。"] }
+  ]
+}

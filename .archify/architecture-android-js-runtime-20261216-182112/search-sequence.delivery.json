@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "8800b8fc-4604-46c3-b4fc-3dcf1d82e3c2",
+  "status": "current",
+  "command": "deliver",
+  "type": "sequence",
+  "input": "/Users/work/WorkSpace/wayforge/iCinema/.archify/architecture-android-js-runtime-20261216-182112/sequence-candidate.json",
+  "output": "/Users/work/WorkSpace/wayforge/iCinema/.archify/architecture-android-js-runtime-20261216-182112/search-sequence.html",
+  "specification": {
+    "sha256": "3cfb0460ecace94932d3a19f1782b99d176739c559d38ea8b080c29e664c1cde",
+    "bytes": 3806
+  },
+  "artifact": {
+    "sha256": "ab6404714d361b0994931e2d0f76ff90aeaadde1c2f7137cac0f8196661fbb10",
+    "bytes": 934091
+  }
+}

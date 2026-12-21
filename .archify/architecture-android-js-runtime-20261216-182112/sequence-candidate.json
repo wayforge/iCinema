@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "点击搜索后：JS 发请求、原生做网络、JS 解析",
+    "locale": "zh-CN",
+    "output": ".archify/architecture-android-js-runtime-20261216-182112/search-sequence.html",
+    "quality_profile": "showcase",
+    "parentHref": "architecture.html"
+  },
+  "participants": [
+    { "id": "kotlin", "type": "frontend", "label": "Kotlin 页面", "sublabel": "ViewModel / IO 协程" },
+    { "id": "core", "type": "backend", "label": "Rust 运行时", "sublabel": "UniFFI 门面 / 暖池" },
+    { "id": "plugin", "type": "backend", "label": "JS 插件", "sublabel": "QuickJS / Host" },
+    { "id": "net", "type": "security", "label": "原生网络", "sublabel": "桥 / core-net" },
+    { "id": "site", "type": "external", "label": "内容站点", "sublabel": "HTTPS 服务器" }
+  ],
+  "segments": [
+    { "from": 148, "to": 316, "label": "① Kotlin 进入原生，原生执行插件" },
+    { "from": 328, "to": 550, "label": "② 插件请求网络，宿主访问站点" },
+    { "from": 564, "to": 754, "label": "③ 插件解析，结果返回页面" }
+  ],
+  "messages": [
+    { "id": "browse", "from": "kotlin", "to": "core", "y": 180, "label": "browse(search, args)", "variant": "emphasis", "note": "UniFFI + JNA；IO 线程" },
+    { "id": "invoke", "from": "core", "to": "plugin", "y": 266, "label": "Host.invoke(search)", "variant": "emphasis", "note": "冷：加载并 init；热：复用" },
+    { "id": "host-request", "from": "plugin", "to": "net", "y": 360, "label": "this.http → __hostCall", "variant": "emphasis", "note": "实例身份、域名、取消校验" },
+    { "id": "https", "from": "net", "to": "site", "y": 438, "label": "HTTPS 请求", "variant": "emphasis" },
+    { "id": "html-response", "from": "site", "to": "net", "y": 488, "label": "HTML / JSON", "variant": "return", "note": "原生限制响应大小与超时" },
+    { "id": "body-return", "from": "net", "to": "plugin", "y": 596, "label": "bridge 返回正文", "variant": "return", "note": "插件用 DOMParser / JSON 解析" },
+    { "id": "result", "from": "plugin", "to": "core", "y": 676, "label": "标准 items 结果", "variant": "return" },
+    { "id": "ui-result", "from": "core", "to": "kotlin", "y": 724, "label": "JSON 信封 → UI 状态", "variant": "return" }
+  ],
+  "activations": [
+    { "participant": "core", "from": 180, "to": 732, "type": "backend" },
+    { "participant": "plugin", "from": 266, "to": 682, "type": "backend" },
+    { "participant": "net", "from": 360, "to": 602, "type": "security" },
+    { "participant": "site", "from": 438, "to": 494, "type": "external" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "开发者实际写什么", "items": ["Kotlin：提交 key、方法名和 JSON 参数；把返回信封映射为页面状态。", "JS：实现 async search({keyword, page})，构造 URL、请求正文并提取 items。", "Rust：封装引擎、网络、存储和策略；插件不能直接访问系统能力。"] },
+    { "dot": "rose", "title": "离开页面时的替代路径", "items": ["协程取消 → Request.cancel() → Invocation 取消令牌。", "JS 执行中由 interrupt handler 打断；网络、锁等待和租约等待也要响应取消。", "取消后丢弃实例、归还租约；再次搜索从新实例开始。图中仅画正常原生网络路径。"] },
+    { "dot": "amber", "title": "没有画出的两点", "items": ["符合规则的挑战响应可以回调 Android WebView；普通 DNS、TLS 或超时不自动走浏览器。", "await this.http 不保证 HTTP 并行：文档示例的 __hostCall 是同步函数。宿主还需驱动 Promise jobs 与定时器。", "依据原文第 5—6、8 节；纵轴表示先后顺序，不代表实测耗时。"] }
+  ]
+}

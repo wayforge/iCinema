@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/work/WorkSpace/wayforge/iCinema/.archify/architecture-android-js-runtime-20261216-182112/candidate.json",
+    "sha256": "1cff0682777688398ad16b516bd83a8aeda46e3e4181528f03667af93499b7b7",
+    "bytes": 6864
+  },
+  "artifact": {
+    "path": "/Users/work/WorkSpace/wayforge/iCinema/.archify/architecture-android-js-runtime-20261216-182112/architecture.html",
+    "sha256": "7c13c3daa4453ec8efe59a8e7734c2586384dfc8c52212e0adb6904a72c43890",
+    "bytes": 952823
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/work/WorkSpace/wayforge/iCinema/.archify/architecture-android-js-runtime-20261216-182112/architecture.finalize.json",
+    "summaryReceipt": "/Users/work/WorkSpace/wayforge/iCinema/.archify/architecture-android-js-runtime-20261216-182112/architecture.finalize-summary.json",
+    "browserCheckReceipt": "/Users/work/WorkSpace/wayforge/iCinema/.archify/architecture-android-js-runtime-20261216-182112/architecture.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.5",
+    "availableVersion": "3.3.5",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-15T01:10:03.095Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 7056,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}
