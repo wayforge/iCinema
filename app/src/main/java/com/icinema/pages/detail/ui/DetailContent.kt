@@ -35,6 +35,7 @@ import com.icinema.pages.widgets.ErrorScreen
 import com.icinema.pages.widgets.LibraryEmptyState
 import com.icinema.pages.widgets.LoadingScreen
 import com.icinema.pages.widgets.EpisodeBrowseState
+import com.icinema.domain.model.PlaybackMarkerKey
 import com.icinema.ui.theme.iCinemaTheme
 import com.icinema.ui.components.ICinemaScaffold
 import com.icinema.ui.components.ICinemaTopBar
@@ -214,6 +215,11 @@ private fun DetailSuccessContent(
                     onIntent(DetailContract.UiIntent.DownloadEpisode(target.episodeIndex, target.sourceKey, target.videoId))
                 },
                 videoTitle = video.name,
+                markers = state.playbackMarkers,
+                markerSaving = state.markerSaving,
+                onToggleMarkers = { enabled ->
+                    currentSource?.let { onIntent(DetailContract.UiIntent.SetPlaybackMarkersEnabled(PlaybackMarkerKey(video.id, it), enabled)) }
+                },
                 modifier = Modifier.padding(horizontal = 20.dp)
             )
         }

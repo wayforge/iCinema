@@ -19,6 +19,10 @@ import com.icinema.data.network.NetworkStatus
 import com.icinema.domain.model.DownloadTask
 import com.icinema.domain.model.PlaySource
 import com.icinema.domain.model.Video
+import com.icinema.domain.model.PlaybackMarkerKey
+import com.icinema.domain.model.PlaybackMarkers
+import com.icinema.data.local.PlaybackMarkerStore
+import com.icinema.pages.player.core.PlaybackMarkerPolicy
 import com.icinema.pages.download.EpisodeDownloadManager
 import com.icinema.pages.player.PlayerContract.DownloadRepair
 import com.icinema.pages.player.core.PlaybackMediaSourceFactory
@@ -78,7 +82,8 @@ class PlayerViewModel @Inject constructor(
     private val castController: CastController,
     private val network: NetworkStatus,
     private val downloadManager: EpisodeDownloadManager,
-    private val playbackInspection: HlsPlaybackInspection
+    private val playbackInspection: HlsPlaybackInspection,
+    private val markerStore: PlaybackMarkerStore
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PlayerContract.UiState(isOffline = !network.online.value))
@@ -133,6 +138,9 @@ class PlayerViewModel @Inject constructor(
     private var shouldRefreshHomeOnExit: Boolean = false
     private val scrubbing = AtomicBoolean(false)
     private var lastAdSnapTargetMs: Long? = null
+    private var markerPolicy = PlaybackMarkerPolicy()
+    private class MarkerEditor(var identity: PlaybackIdentity, val resume: Boolean)
+    private var markerEditor: MarkerEditor? = null
 
     /** Normalized ad URLs awaiting skip evaluation (debounce window / manual-mark dedup). */
     private val pendingAdSkips = LinkedHashSet<String>()
@@ -205,12 +213,14 @@ class PlayerViewModel @Inject constructor(
                 autoRecoveryUsed = true
                 val start = retryPosition
                 val refresh = refreshOnRetry
-                launchPlaybackRequest(keepRecoveryBudget = true) { requestId ->
+                val editing = markerEditor != null
+                launchPlaybackRequest(keepRecoveryBudget = true, preserveMarkerEditor = editing) { requestId ->
                     prepareEpisode(
                         sourceKey = state.selectedSourceKey,
                         episode = state.currentEpisode,
                         seekPositionMs = start?.positionMs,
                         originalPositionMs = start?.originalPositionMs,
+                        playWhenReady = !editing,
                         refreshPlaylists = refresh,
                         requestId = requestId
                     )
@@ -240,6 +250,9 @@ class PlayerViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            markerStore.entries.collect { refreshMarkers() }
+        }
+        viewModelScope.launch {
             castController.state.collect { castState ->
                 val wasCasting = _uiState.value.castState.isCasting
                 val identity = castIdentity(castState)
@@ -250,6 +263,7 @@ class PlayerViewModel @Inject constructor(
                 }
                 commit(PlayerContract.Mutation.CastStateChanged(castState))
                 if (castState.isCasting) {
+                    endMarkerEditing(resume = false)
                     adPlayback.detach()
                     _progress.value = PlayerContract.ProgressUi(
                         positionMs = castState.currentPositionMs,
@@ -299,6 +313,7 @@ class PlayerViewModel @Inject constructor(
             PlayerContract.UiIntent.Retry -> retry()
             PlayerContract.UiIntent.RepairDownload -> repairDownload()
             PlayerContract.UiIntent.ToggleControls -> {
+                if (_uiState.value.markerEditing) return
                 commit(
                     PlayerContract.Mutation.ControlsVisibilityChanged(
                         !_uiState.value.controlsVisible
@@ -307,6 +322,7 @@ class PlayerViewModel @Inject constructor(
             }
 
             is PlayerContract.UiIntent.SetControlsVisible -> {
+                if (_uiState.value.markerEditing && !intent.visible) return
                 if (_uiState.value.controlsVisible != intent.visible) {
                     commit(PlayerContract.Mutation.ControlsVisibilityChanged(intent.visible))
                 }
@@ -338,6 +354,10 @@ class PlayerViewModel @Inject constructor(
             PlayerContract.UiIntent.ToggleAutoPlayNext -> toggleAutoPlayNext()
             PlayerContract.UiIntent.ToggleGestureSeek -> toggleGestureSeek()
             PlayerContract.UiIntent.MarkCurrentSegmentAsAd -> markCurrentSegmentAsAd()
+            PlayerContract.UiIntent.BeginMarkerEditing -> beginMarkerEditing()
+            PlayerContract.UiIntent.EndMarkerEditing -> endMarkerEditing()
+            is PlayerContract.UiIntent.PreviewPlaybackMarker -> previewPlaybackMarker(intent.originalPositionMs)
+            is PlayerContract.UiIntent.SavePlaybackMarkerRange -> savePlaybackMarkerRange(intent.startMs, intent.endMs)
             is PlayerContract.UiIntent.GestureSeek -> seekBy(intent.deltaMs)
             PlayerContract.UiIntent.OpenCastFlow -> openCastFlow()
             PlayerContract.UiIntent.RefreshCastDevices -> startCastDiscovery()
@@ -476,7 +496,8 @@ class PlayerViewModel @Inject constructor(
                 selectedSource.key, selectedEpisode, resumePosition?.positionMs,
                 playWhenReady = !castController.state.value.isCasting,
                 requestId = requestId,
-                originalPositionMs = resumePosition?.originalPositionMs
+                originalPositionMs = resumePosition?.originalPositionMs,
+                applyIntro = true
             )
         }
     }
@@ -520,7 +541,8 @@ class PlayerViewModel @Inject constructor(
                 resumePosition?.positionMs,
                 playWhenReady = !castController.state.value.isCasting,
                 requestId = requestId,
-                originalPositionMs = resumePosition?.originalPositionMs
+                originalPositionMs = resumePosition?.originalPositionMs,
+                applyIntro = true
             )
             ensurePlaybackRequest(requestId)
             castCurrentMediaIfNeeded()
@@ -587,7 +609,8 @@ class PlayerViewModel @Inject constructor(
                 resumePosition?.positionMs,
                 playWhenReady = !castController.state.value.isCasting,
                 requestId = requestId,
-                originalPositionMs = resumePosition?.originalPositionMs
+                originalPositionMs = resumePosition?.originalPositionMs,
+                applyIntro = true
             )
             ensurePlaybackRequest(requestId)
             castCurrentMediaIfNeeded()
@@ -631,12 +654,14 @@ class PlayerViewModel @Inject constructor(
                     castCurrentMediaIfNeeded()
                     return
                 }
-                launchPlaybackRequest(keepRecoveryBudget = reconnecting) { requestId ->
+                val editing = markerEditor != null
+                launchPlaybackRequest(keepRecoveryBudget = reconnecting, preserveMarkerEditor = editing) { requestId ->
                     prepareEpisode(
                         sourceKey = state.selectedSourceKey,
                         episode = state.currentEpisode,
                         seekPositionMs = start?.positionMs,
                         originalPositionMs = start?.originalPositionMs,
+                        playWhenReady = !editing,
                         refreshPlaylists = refresh,
                         requestId = requestId,
                         resumeAfterRepair = state.downloadRepair == DownloadRepair.Ready
@@ -650,8 +675,10 @@ class PlayerViewModel @Inject constructor(
     private fun launchPlaybackRequest(
         keepRecoveryBudget: Boolean = false,
         keepInstalledUntilSelection: Boolean = false,
+        preserveMarkerEditor: Boolean = false,
         block: suspend (Long) -> Unit
     ) {
+        if (!preserveMarkerEditor) endMarkerEditing(resume = false)
         resumeRepairedPlaybackOnStart = false
         downloadRepairJob?.cancel()
         downloadRepairJob = null
@@ -689,6 +716,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun togglePlayPause() {
+        if (_uiState.value.markerEditing) return
         val castState = castController.state.value
         if (castState.isCasting) {
             viewModelScope.launch(Dispatchers.IO) {
@@ -749,9 +777,13 @@ class PlayerViewModel @Inject constructor(
         requestId: Long,
         originalPositionMs: Long? = null,
         refreshPlaylists: Boolean = false,
-        resumeAfterRepair: Boolean = false
+        resumeAfterRepair: Boolean = false,
+        applyIntro: Boolean = false
     ) {
         ensurePlaybackRequest(requestId)
+        // A new logical episode owns its policy even if preparation fails before installation.
+        // Retrying that episode must not inherit the previous episode's one-shot/exemption state.
+        if (applyIntro) markerPolicy = PlaybackMarkerPolicy()
         if (!episode.isHls) {
             val message = "当前版本仅支持 HLS 播放源"
             commit(PlayerContract.Mutation.ErrorChanged(message))
@@ -816,7 +848,11 @@ class PlayerViewModel @Inject constructor(
             return
         }
         val timeline = prepared.timeline
-        val requestedPosition = originalPositionMs?.let { timeline?.toPlaybackMs(it) ?: it } ?: seekPositionMs ?: 0L
+        val resumeOriginal = originalPositionMs ?: timeline?.toOriginalMs(seekPositionMs ?: 0L) ?: seekPositionMs ?: 0L
+        val originalDuration = timeline?.let { it.toOriginalMs(it.durationMs) } ?: 0L
+        val startOriginal = if (applyIntro) markerStore.get(PlaybackMarkerKey(videoId, sourceKey))
+            .startPosition(resumeOriginal, originalDuration) else resumeOriginal
+        val requestedPosition = timeline?.toPlaybackMs(startOriginal) ?: startOriginal
         val playbackPosition = try {
             adPlayback.prepare(episode.url, timeline, requestedPosition,
                 allowNetwork = !usedOfflinePreparation && !downloadOnly, playWhenReady = playWhenReady && screenStarted)
@@ -846,6 +882,8 @@ class PlayerViewModel @Inject constructor(
                     .build()
             )
             activePlayback = identity.copy(timeline = timeline)
+            // A retry replaces the media session, while the same paused editor and draft remain open.
+            markerEditor?.takeIf { isSelected(it.identity) }?.identity = activePlayback!!
             if (playbackPosition > 0L) player.seekTo(playbackPosition)
             adPlayback.installed()
             player.prepare()
@@ -925,7 +963,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun onPlaybackCompleted() {
-        if (castController.state.value.isCasting) return
+        if (castController.state.value.isCasting || _uiState.value.markerEditing) return
         val checkpoint = captureCheckpoint(completed = true) ?: return
         persistCheckpoint(checkpoint)
         if (isSelected(checkpoint.identity) && _uiState.value.autoPlayNextEnabled && activePlayback !== outgoingPlayback) {
@@ -935,6 +973,7 @@ class PlayerViewModel @Inject constructor(
 
     private fun onStop() {
         screenStarted = false
+        endMarkerEditing(resume = false)
         adPlayback.setForeground(false)
         if (!castController.state.value.isCasting) {
             player.pause()
@@ -1064,6 +1103,8 @@ class PlayerViewModel @Inject constructor(
     private fun seekPlaybackTo(positionMs: Long, castState: CastState = castController.state.value) {
         val identity = captureCheckpoint(castState = castState)?.identity
         if (!castState.isCasting && (identity == null || !isSelected(identity))) return
+        if (!castState.isCasting) markerPolicy.onSeek(_uiState.value.playbackMarkers,
+            identity?.timeline?.toOriginalMs(positionMs) ?: positionMs)
         if (!castState.isCasting && adPlayback.seek(positionMs)) return
         val snapped = identity?.let { hlsPlaybackGateway.snapOutOfAd(it.originUrl, positionMs, it.timeline) }
             ?: positionMs
@@ -1176,6 +1217,92 @@ class PlayerViewModel @Inject constructor(
                     bufferedPositionMs = next.bufferedPositionMs
                 )
             )
+        }
+        evaluateOutro(checkpoint)
+    }
+
+    private fun evaluateOutro(checkpoint: PlaybackCheckpoint) {
+        val state = _uiState.value
+        if (state.markerEditing || state.markerSaving || scrubbing.get() || !screenStarted || !player.isPlaying ||
+            state.isPreparing || state.error != null || adPlayback.state.value.holding ||
+            activePlayback === outgoingPlayback || playbackRequestJob?.isActive == true) return
+        val timeline = checkpoint.identity.timeline
+        val position = timeline?.toOriginalMs(checkpoint.positionMs) ?: checkpoint.positionMs
+        val duration = timeline?.toOriginalMs(checkpoint.durationMs) ?: checkpoint.durationMs
+        if (markerPolicy.shouldAdvance(state.playbackMarkers, position, duration, state.canPlayNext, state.autoPlayNextEnabled)) {
+            onPlaybackCompleted()
+        }
+    }
+
+    private fun refreshMarkers() {
+        val state = _uiState.value
+        val key = state.videoId?.let { id -> state.selectedSourceKey?.let { PlaybackMarkerKey(id, it) } }
+        commit(PlayerContract.Mutation.MarkersChanged(key?.let(markerStore::get) ?: PlaybackMarkers()))
+    }
+
+    private fun beginMarkerEditing() {
+        val state = _uiState.value
+        if (state.markerEditing || state.isLoading || state.isPreparing || state.error != null || state.downloadNeedsRepair ||
+            player.playbackState != Media3Player.STATE_READY ||
+            castController.state.value.isCasting || castController.state.value.isConnecting || adPlayback.state.value.holding) return
+        val checkpoint = captureCheckpoint()?.takeIf { isSelected(it.identity) && it.durationMs > 0L } ?: run {
+            showPlayerToast("画面准备好后可标记片头片尾")
+            return
+        }
+        markerEditor = MarkerEditor(checkpoint.identity, player.playWhenReady)
+        if (adPlayback.enabled && adPlayback.state.value.willResume) adPlayback.toggle()
+        player.pause()
+        val duration = checkpoint.identity.timeline?.toOriginalMs(checkpoint.durationMs) ?: checkpoint.durationMs
+        commit(PlayerContract.Mutation.MarkerEditingChanged(true, duration))
+        commit(PlayerContract.Mutation.ResumePositionChanged(null))
+        publishProgress(force = true)
+    }
+
+    private fun endMarkerEditing(resume: Boolean = true) {
+        if (resume && _uiState.value.markerSaving) return
+        val editor = markerEditor ?: return
+        markerEditor = null
+        commit(PlayerContract.Mutation.MarkerEditingChanged(false))
+        if (resume && editor.resume && screenStarted && activePlayback == editor.identity && isSelected(editor.identity) &&
+            !castController.state.value.isCasting && !castController.state.value.isConnecting && _uiState.value.error == null) {
+            if (adPlayback.enabled) adPlayback.playWhenPermitted() else player.play()
+        }
+    }
+
+    private fun previewPlaybackMarker(originalPositionMs: Long) {
+        val editor = markerEditor ?: return
+        if (_uiState.value.markerSaving || !isSelected(editor.identity) || installedLocalPlayback() != editor.identity) return
+        val original = originalPositionMs.coerceIn(0L, _uiState.value.markerDurationMs)
+        seekPlaybackTo(editor.identity.timeline?.toPlaybackMs(original) ?: original)
+    }
+
+    private fun savePlaybackMarkerRange(startMs: Long, endMs: Long) {
+        val editor = markerEditor ?: return
+        val state = _uiState.value
+        if (state.markerSaving || !isSelected(editor.identity) || installedLocalPlayback() != editor.identity ||
+            player.playbackState != Media3Player.STATE_READY || adPlayback.state.value.holding || scrubbing.get()) return
+        val updated = PlaybackMarkers.fromRange(startMs, endMs, state.markerDurationMs) ?: run {
+            showPlayerToast("片头结束须早于片尾开始，且时间需在片内")
+            return
+        }
+        val key = PlaybackMarkerKey(editor.identity.videoId, editor.identity.sourceKey)
+        val policy = markerPolicy
+        commit(PlayerContract.Mutation.MarkerSavingChanged(true))
+        viewModelScope.launch {
+            try {
+                markerStore.put(key, updated)
+                policy.onMarkersEdited()
+                if (markerEditor == editor && isSelected(editor.identity)) {
+                    commit(PlayerContract.Mutation.MarkerSavingChanged(false))
+                    showPlayerToast(if (updated.isEmpty) "已清除片头片尾设定" else "已保存 · 应用于本片当前线路各集")
+                    endMarkerEditing()
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (markerEditor == editor) showPlayerToast(error.message ?: "标记保存失败，请重试")
+            } finally {
+                if (activePlayback == editor.identity && isSelected(editor.identity)) commit(PlayerContract.Mutation.MarkerSavingChanged(false))
+            }
         }
     }
 
@@ -1463,9 +1590,11 @@ class PlayerViewModel @Inject constructor(
         _uiState.update { reducer.reduce(it, mutation) }
         when (mutation) {
             is PlayerContract.Mutation.LoadStarted,
+            is PlayerContract.Mutation.LoadSucceeded,
             is PlayerContract.Mutation.SourceSelected,
             is PlayerContract.Mutation.EpisodeSelected -> {
                 if (!castController.state.value.isCasting) _progress.value = PlayerContract.ProgressUi()
+                refreshMarkers()
             }
             else -> Unit
         }

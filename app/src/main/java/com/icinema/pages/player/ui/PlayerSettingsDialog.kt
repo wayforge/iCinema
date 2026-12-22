@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.MoreTime
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.AbsoluteAlignment
@@ -54,7 +55,8 @@ internal fun PlayerSettingsDialog(
     onIntent: (PlayerContract.UiIntent) -> Unit,
     onOpenAdFilter: () -> Unit,
     sourceKeys: List<String>,
-    selectedSourceKey: String?
+    selectedSourceKey: String?,
+    canEditMarkers: Boolean
 ) {
     val overlay = ICinemaDesign.playerOverlay
     val spacing = ICinemaDesign.spacing
@@ -156,6 +158,24 @@ internal fun PlayerSettingsDialog(
                                         color = overlay.content.copy(alpha = .06f))
                                     PlayerSettingSwitch("手势跳转", chrome.gestureSeekEnabled) {
                                         onIntent(PlayerContract.UiIntent.ToggleGestureSeek)
+                                    }
+                                }
+                            }
+                            Surface(shape = MaterialTheme.shapes.small, color = groupColor,
+                                contentColor = overlay.panelContent) {
+                                Row(Modifier.fillMaxWidth().clickable(enabled = canEditMarkers && !closing, role = Role.Button) {
+                                    // Pause/capture before the panel's closing animation, not after it.
+                                    onIntent(PlayerContract.UiIntent.BeginMarkerEditing)
+                                    close()
+                                }.heightIn(min = 48.dp).padding(spacing.sm),
+                                    horizontalArrangement = Arrangement.spacedBy(spacing.sm), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Outlined.MoreTime, null, Modifier.size(24.dp), tint = overlay.secondaryContent)
+                                    Column(Modifier.weight(1f)) {
+                                        Text("片头片尾", style = MaterialTheme.typography.bodyMedium,
+                                            color = if (canEditMarkers) overlay.content else overlay.secondaryContent)
+                                        Text(if (chrome.castState.isCasting || chrome.castState.isConnecting) "请在本机播放时标记"
+                                            else if (!canEditMarkers) "画面准备好后可设置" else "拖选片头结束与片尾开始，一次保存",
+                                            style = MaterialTheme.typography.bodySmall, color = overlay.secondaryContent)
                                     }
                                 }
                             }

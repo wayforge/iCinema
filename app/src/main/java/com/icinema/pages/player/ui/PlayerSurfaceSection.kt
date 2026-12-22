@@ -2,6 +2,7 @@ package com.icinema.pages.player
 
 import android.view.LayoutInflater
 import android.view.TextureView
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -179,6 +180,16 @@ internal fun PlayerSurfaceSection(
     val overlay = ICinemaDesign.playerOverlay
     val canChangeEpisode = chrome.currentEpisode != null && chrome.downloadRepair == null
     var showSettings by remember { mutableStateOf(false) }
+    val canEditMarkers = chrome.currentEpisode != null && !chrome.isLoading && !chrome.isPreparing && !chrome.isBuffering && chrome.error == null &&
+        chrome.downloadRepair == null && !chrome.castState.isCasting && !chrome.castState.isConnecting &&
+        !chrome.adPlayback.holding && progress.durationMs > 0L
+    BackHandler(enabled = chrome.markerEditing) { onIntent(PlayerContract.UiIntent.EndMarkerEditing) }
+    LaunchedEffect(chrome.markerEditing) {
+        if (chrome.markerEditing) {
+            showSettings = false
+            controlsVisible = true
+        }
+    }
     val episodePickerFocus = remember { FocusRequester() }
     val windowInfo = LocalWindowInfo.current
     var restoreEpisodeFocus by remember { mutableStateOf(false) }
@@ -212,9 +223,10 @@ internal fun PlayerSurfaceSection(
         // Full-screen scrim under chrome: tap toggles; horizontal drag seeks.
         PlayerInteractionScrim(
             controlsVisible = controlsVisible,
-            gestureSeekEnabled = latestGestureSeek,
+            gestureSeekEnabled = latestGestureSeek && !chrome.markerEditing,
             touchSlop = touchSlop,
             onToggleControls = {
+                if (chrome.markerEditing) return@PlayerInteractionScrim
                 val next = !latestVisible
                 controlsVisible = next
                 latestOnIntent(PlayerContract.UiIntent.SetControlsVisible(next))
@@ -227,8 +239,19 @@ internal fun PlayerSurfaceSection(
 
         val blockingMessage = chrome.downloadRepair != null || chrome.error != null
         Column(Modifier.fillMaxSize()) {
-            AnimatedVisibility(controlsVisible, enter = ControlsEnter, exit = ControlsExit) {
-                PlayerTopBar(
+            AnimatedVisibility(controlsVisible || chrome.markerEditing, enter = ControlsEnter, exit = ControlsExit) {
+                if (chrome.markerEditing) {
+                    Row(modifier = Modifier.fillMaxWidth().background(overlay.controlScrim)
+                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                            .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { latestOnIntent(PlayerContract.UiIntent.EndMarkerEditing) },
+                            enabled = !chrome.markerSaving,
+                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "取消片头片尾设置" },
+                            colors = playerTextButtonColors()) { Text("取消") }
+                        Text("片头片尾 · ${selectedSourceKey.orEmpty()}", color = overlay.content,
+                            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    }
+                } else PlayerTopBar(
                     title = formatPlayerTitle(chrome.video?.name.orEmpty(), chrome.currentEpisode?.title.orEmpty()),
                     isCasting = chrome.castState.isCasting || chrome.castState.isConnecting,
                     canCast = chrome.currentEpisode?.isHls == true,
@@ -305,7 +328,7 @@ internal fun PlayerSurfaceSection(
                     }
                 }
             }
-            AnimatedVisibility(controlsVisible && !blockingMessage, enter = BottomEnter, exit = BottomExit) {
+            AnimatedVisibility((controlsVisible || chrome.markerEditing) && (!blockingMessage || chrome.markerEditing), enter = BottomEnter, exit = BottomExit) {
                 val band = Modifier.fillMaxWidth().background(overlay.controlScrim)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                     .padding(horizontal = 16.dp, vertical = 4.dp)
@@ -322,7 +345,11 @@ internal fun PlayerSurfaceSection(
                     }
                     val timelineWidth = maxOf(ICinemaDesign.sizes.touchMin, clockWidth * 2 + 8.dp)
                     val inlineClocks = shortWindow && maxWidth >= timelineWidth + ICinemaDesign.sizes.touchMin + 8.dp
-                    if (shortWindow && maxWidth >= transportWidth + 8.dp + timelineWidth) {
+                    if (chrome.markerEditing) {
+                        Column(Modifier.heightIn(max = this@BoxWithConstraints.maxHeight * .7f).verticalScroll(rememberScrollState())) {
+                            PlayerMarkerTools(chrome, canEditMarkers && !chrome.markerSaving, latestOnIntent)
+                        }
+                    } else if (shortWindow && maxWidth >= transportWidth + 8.dp + timelineWidth) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PlayerTransportControls(chrome, latestOnIntent, Modifier.width(transportWidth))
                             PlayerTimeline(timelineProgress, latestOnIntent, clockWidth, Modifier.weight(1f),
@@ -341,7 +368,7 @@ internal fun PlayerSurfaceSection(
 
         if (showSettings) PlayerSettingsDialog(
             chrome, isFullscreen, { showSettings = false }, latestOnIntent, onOpenAdFilter,
-            sourceKeys, selectedSourceKey
+            sourceKeys, selectedSourceKey, canEditMarkers
         )
 
         if (showErrorDetails && chrome.errorDetail != null) {

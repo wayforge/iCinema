@@ -345,7 +345,8 @@ class DownloadLifecycleTest {
     }
 
     private fun startManager() {
-        downloads = EpisodeDownloadManager(client, cache, cacheManager, HlsManifestRewriter(), HlsAdRuleStore(context, Gson()), dao, testNetworkStatus())
+        downloads = EpisodeDownloadManager(client, cache, cacheManager, HlsManifestRewriter(), dao, testNetworkStatus(),
+            com.icinema.pages.player.core.ad.AdRecognitionService(HlsAdRuleStore(context, Gson()), cache))
     }
 
     private suspend fun enqueue(episode: String): Long = downloads.enqueue(

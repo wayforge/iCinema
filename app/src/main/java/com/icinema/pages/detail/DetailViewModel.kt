@@ -6,6 +6,9 @@ import com.icinema.cast.CastController
 import com.icinema.cast.CastMedia
 import com.icinema.cast.CastSessionId
 import com.icinema.data.network.NetworkStatus
+import com.icinema.data.local.PlaybackMarkerStore
+import com.icinema.domain.model.PlaybackMarkerKey
+import com.icinema.domain.model.PlaybackMarkers
 import com.icinema.domain.model.PlayableEpisode
 import com.icinema.domain.model.Video
 import com.icinema.domain.model.WatchHistoryItem
@@ -41,7 +44,8 @@ class DetailViewModel @Inject constructor(
     private val hlsPlaybackGateway: HlsPlaybackGateway,
     private val downloadManager: EpisodeDownloadManager,
     private val playbackSessions: PlaybackSessionCoordinator,
-    private val network: NetworkStatus
+    private val network: NetworkStatus,
+    private val markerStore: PlaybackMarkerStore
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(DetailContract.UiState(isLoading = true, isOffline = !network.online.value))
@@ -57,8 +61,10 @@ class DetailViewModel @Inject constructor(
     private var lastAdSnap: Pair<CastSessionId, Long>? = null
     private var castRequestJob: Job? = null
     private var castPrepareOwner: Any? = null
+    private val markerWrites = mutableSetOf<PlaybackMarkerKey>()
 
     init {
+        viewModelScope.launch { markerStore.entries.collect { refreshMarkers() } }
         viewModelScope.launch {
             network.online.collectLatest { online ->
                 val previous = _uiState.value
@@ -90,6 +96,7 @@ class DetailViewModel @Inject constructor(
 
     fun handleIntent(intent: DetailContract.UiIntent) {
         when (intent) {
+            is DetailContract.UiIntent.SetPlaybackMarkersEnabled -> setPlaybackMarkersEnabled(intent.key, intent.enabled)
             is DetailContract.UiIntent.LoadVideo -> loadVideo(intent.videoId)
             DetailContract.UiIntent.RetryLoad -> retryLoad()
             DetailContract.UiIntent.RefreshPlayback -> refreshPlayback()
@@ -470,6 +477,49 @@ class DetailViewModel @Inject constructor(
 
     private fun commit(mutation: DetailContract.Mutation) {
         _uiState.value = reducer.reduce(_uiState.value, mutation)
+        when (mutation) {
+            is DetailContract.Mutation.LoadStarted,
+            is DetailContract.Mutation.LoadSucceeded,
+            is DetailContract.Mutation.PlaySourceChanged,
+            is DetailContract.Mutation.PlaybackRestored,
+            DetailContract.Mutation.VideoCleared -> refreshMarkers()
+            else -> Unit
+        }
+    }
+
+    private fun currentMarkerKey(): PlaybackMarkerKey? {
+        val state = _uiState.value
+        val video = state.video ?: return null
+        val source = video.playSources.firstOrNull { it.key == state.selectedPlaySource } ?: video.playSources.firstOrNull() ?: return null
+        return PlaybackMarkerKey(video.id, source.key)
+    }
+
+    private fun refreshMarkers() {
+        val key = currentMarkerKey()
+        commit(DetailContract.Mutation.MarkersChanged(key?.let(markerStore::get) ?: PlaybackMarkers(), key in markerWrites))
+    }
+
+    private fun setPlaybackMarkersEnabled(key: PlaybackMarkerKey, enabled: Boolean) {
+        if (key != currentMarkerKey() || !markerWrites.add(key)) return
+        refreshMarkers()
+        viewModelScope.launch {
+            try {
+                val previous = markerStore.get(key)
+                if (previous.isEmpty) {
+                    emitEffect(DetailContract.UiEffect.ShowToast("尚未设置，请在播放器「更多 → 片头片尾」中设置"))
+                    return@launch
+                }
+                markerStore.put(key, previous.copy(introEnabled = enabled, outroEnabled = enabled))
+                if (key == currentMarkerKey()) emitEffect(DetailContract.UiEffect.ShowToast(
+                    if (enabled) "已启用片头片尾 · 仅本片当前线路" else "已停用片头片尾，保留时间设定"))
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                emitEffect(DetailContract.UiEffect.ShowToast(error.message ?: "设置保存失败，请重试"))
+            } finally {
+                markerWrites.remove(key)
+                refreshMarkers()
+            }
+        }
     }
 
     private fun emitEffect(effect: DetailContract.UiEffect) {

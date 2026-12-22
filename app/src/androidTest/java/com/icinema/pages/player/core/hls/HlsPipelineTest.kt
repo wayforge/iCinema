@@ -67,7 +67,8 @@ class HlsPipelineTest {
         cache = HlsPersistentCache(PlaybackCacheManager(context))
         val rewriter = HlsManifestRewriter()
         rules = HlsAdRuleStore(context, Gson())
-        ingest = HlsIngestEngine(client, cache, rewriter, rules, NetworkStatus(online))
+        ingest = HlsIngestEngine(client, cache, rewriter, rules, NetworkStatus(online),
+            com.icinema.pages.player.core.ad.AdRecognitionService(rules, cache))
         proxy = HlsDeliveryProxy(client, rewriter, cache, rules, ingest, NetworkStatus(online))
     }
 

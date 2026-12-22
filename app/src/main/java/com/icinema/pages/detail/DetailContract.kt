@@ -3,6 +3,8 @@ package com.icinema.pages.detail
 import com.icinema.cast.CastState
 import com.icinema.domain.model.Video
 import com.icinema.domain.model.WatchHistoryItem
+import com.icinema.domain.model.PlaybackMarkerKey
+import com.icinema.domain.model.PlaybackMarkers
 import com.icinema.pages.widgets.EpisodeTarget
 
 object DetailContract {
@@ -24,10 +26,13 @@ object DetailContract {
         val pendingCastEpisodeIndex: Int? = null,
         val pendingCastTarget: EpisodeTarget? = null,
         val isOffline: Boolean = false,
-        val showingSavedDetails: Boolean = false
+        val showingSavedDetails: Boolean = false,
+        val playbackMarkers: PlaybackMarkers = PlaybackMarkers(),
+        val markerSaving: Boolean = false
     )
 
     sealed interface UiIntent {
+        data class SetPlaybackMarkersEnabled(val key: PlaybackMarkerKey, val enabled: Boolean) : UiIntent
         data class LoadVideo(val videoId: Long) : UiIntent
         data object RetryLoad : UiIntent
         data object RefreshPlayback : UiIntent
@@ -51,10 +56,12 @@ object DetailContract {
     }
 
     sealed interface UiEffect {
+        data class ShowToast(val message: String) : UiEffect
         data class ShowMessage(val message: String) : UiEffect
     }
 
     sealed interface Mutation {
+        data class MarkersChanged(val markers: PlaybackMarkers, val saving: Boolean) : Mutation
         data class LoadStarted(val videoId: Long) : Mutation
         data class LoadSucceeded(
             val videoId: Long,

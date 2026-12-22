@@ -8,6 +8,7 @@ class DetailReducer @Inject constructor() {
         mutation: DetailContract.Mutation
     ): DetailContract.UiState {
         return when (mutation) {
+            is DetailContract.Mutation.MarkersChanged -> current.copy(playbackMarkers = mutation.markers, markerSaving = mutation.saving)
             is DetailContract.Mutation.LoadStarted -> {
                 if (current.video?.id == mutation.videoId) return current.copy(isLoading = true, error = null)
                 current.copy(

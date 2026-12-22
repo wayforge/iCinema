@@ -1,6 +1,7 @@
 package com.icinema.pages.player
 
 import javax.inject.Inject
+import com.icinema.domain.model.PlaybackMarkers
 
 class PlayerReducer @Inject constructor() {
     fun reduce(
@@ -8,6 +9,13 @@ class PlayerReducer @Inject constructor() {
         mutation: PlayerContract.Mutation
     ): PlayerContract.UiState {
         return when (mutation) {
+            is PlayerContract.Mutation.MarkersChanged -> current.copy(playbackMarkers = mutation.markers)
+            is PlayerContract.Mutation.MarkerEditingChanged -> current.copy(
+                markerEditing = mutation.editing,
+                controlsVisible = if (mutation.editing) true else current.controlsVisible,
+                markerDurationMs = if (mutation.editing) mutation.durationMs else 0L
+            )
+            is PlayerContract.Mutation.MarkerSavingChanged -> current.copy(markerSaving = mutation.saving)
             is PlayerContract.Mutation.EpisodePresented -> current.copy(presentedEpisode = mutation.episode)
             is PlayerContract.Mutation.PreparationChanged -> current.copy(isPreparing = mutation.preparing)
             is PlayerContract.Mutation.LoadStarted -> {
@@ -23,7 +31,11 @@ class PlayerReducer @Inject constructor() {
                     currentPositionMs = 0,
                     durationMs = 0,
                     bufferedPositionMs = 0,
-                    resumePositionMs = null
+                    resumePositionMs = null,
+                    playbackMarkers = PlaybackMarkers(),
+                    markerEditing = false,
+                    markerSaving = false,
+                    markerDurationMs = 0L
                 )
             }
 
@@ -69,7 +81,11 @@ class PlayerReducer @Inject constructor() {
                     durationMs = 0,
                     bufferedPositionMs = 0,
                     resumePositionMs = null,
-                    activeSheetMode = null
+                    activeSheetMode = null,
+                    playbackMarkers = PlaybackMarkers(),
+                    markerEditing = false,
+                    markerSaving = false,
+                    markerDurationMs = 0L
                 )
             }
 
@@ -83,7 +99,10 @@ class PlayerReducer @Inject constructor() {
                     durationMs = 0,
                     bufferedPositionMs = 0,
                     resumePositionMs = null,
-                    activeSheetMode = null
+                    activeSheetMode = null,
+                    markerEditing = false,
+                    markerSaving = false,
+                    markerDurationMs = 0L
                 )
             }
 

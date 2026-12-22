@@ -17,6 +17,9 @@ import com.icinema.cast.CastMedia
 import com.icinema.cast.CastState
 import com.icinema.cast.CastOverlayViewModel
 import com.icinema.data.local.AppDatabase
+import com.icinema.data.local.PlaybackMarkerStore
+import com.icinema.pages.player.core.ad.AdRecognitionService
+import com.icinema.pages.player.core.hls.HlsPlaybackInspection
 import com.icinema.data.local.dao.DownloadTaskDao
 import com.icinema.data.local.entity.DownloadTaskEntity
 import com.icinema.data.network.ResourceUrlResolver
@@ -133,11 +136,11 @@ class PlaybackDownloadIsolationTest {
         cache = HlsPersistentCache(cacheManager)
         val rewriter = HlsManifestRewriter()
         rules = HlsAdRuleStore(context, Gson())
-        ingest = HlsIngestEngine(upstream, cache, rewriter, rules, network)
+        ingest = HlsIngestEngine(upstream, cache, rewriter, rules, network, AdRecognitionService(rules, cache))
         val proxy = HlsDeliveryProxy(upstream, rewriter, cache, rules, ingest, network)
         gateway = HlsPlaybackGateway(proxy, ingest, rules)
         sessions = PlaybackSessionCoordinator(gateway, cast)
-        downloads = EpisodeDownloadManager(upstream, cache, cacheManager, rewriter, rules, dao, network)
+        downloads = EpisodeDownloadManager(upstream, cache, cacheManager, rewriter, dao, network, AdRecognitionService(rules, cache))
     }
 
     @After
@@ -195,7 +198,7 @@ class PlaybackDownloadIsolationTest {
         val biz = FixtureDetailBizPort(series)
         biz.latest = WatchHistoryItem(1, video.id, video.name, "", SOURCE_KEY, 1,
             "第一集", 60_000, 60_000, 100, true)
-        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network, markerStore())) }
         loadDetail(detail)
         assertEquals(3, detail.uiState.value.selectedEpisode)
         onMain { detail.handleIntent(DetailContract.UiIntent.DownloadEpisode(3)) }
@@ -282,7 +285,7 @@ class PlaybackDownloadIsolationTest {
             playUrl = "Episode 1\$$ORIGIN\$\$\$Episode 1\$$ORIGIN#Episode 2\$$ORIGIN#Episode 3\$$ORIGIN"
         )
         val biz = FixtureDetailBizPort(series)
-        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network, markerStore())) }
         loadDetail(detail)
         assertEquals("first", detail.uiState.value.selectedPlaySource)
         biz.latest = WatchHistoryItem(1, video.id, video.name, "", "second", 2,
@@ -303,7 +306,7 @@ class PlaybackDownloadIsolationTest {
     fun moreActionsKeepCapturedSourceWithoutChangingSelectionOrTv() = runBlocking {
         val series = video.copy(playFrom = "first\$\$\$second",
             playUrl = "First\$$ORIGIN\$\$\$Second\$$ORIGIN")
-        val detail = onMain { own(DetailViewModel(FixtureDetailBizPort(series), DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        val detail = onMain { own(DetailViewModel(FixtureDetailBizPort(series), DetailReducer(), cast, gateway, downloads, sessions, network, markerStore())) }
         loadDetail(detail)
         onMain { detail.handleIntent(DetailContract.UiIntent.OpenCastFlow("second", 0, video.id)) }
         assertEquals("first", detail.uiState.value.selectedPlaySource)
@@ -338,7 +341,7 @@ class PlaybackDownloadIsolationTest {
         val player = createPlayer()
         loadPlayer(player)
         val other = video.copy(playFrom = "other", playUrl = "Other\$https://fixture.invalid/not-started.m3u8")
-        val detail = onMain { own(DetailViewModel(FixtureDetailBizPort(other), DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        val detail = onMain { own(DetailViewModel(FixtureDetailBizPort(other), DetailReducer(), cast, gateway, downloads, sessions, network, markerStore())) }
         loadDetail(detail)
         onMain { detail.handleIntent(DetailContract.UiIntent.OpenCastFlow("other", 0, video.id)) }
         delay(100)
@@ -355,7 +358,7 @@ class PlaybackDownloadIsolationTest {
         val biz = object : DetailBizPort by FixtureDetailBizPort(video) {
             override suspend fun loadVideo(videoId: Long) = Result.success(if (videoId == video.id) video else next)
         }
-        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network, markerStore())) }
         loadDetail(detail)
         onMain {
             detail.handleIntent(DetailContract.UiIntent.OpenCastFlow(SOURCE_KEY, 0))
@@ -379,7 +382,7 @@ class PlaybackDownloadIsolationTest {
         val biz = FixtureDetailBizPort(series)
         biz.latest = WatchHistoryItem(1, video.id, video.name, "", SOURCE_KEY, 49,
             "第50集", 925_000, 925_000, 100, true)
-        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network, markerStore())) }
         loadDetail(detail)
         assertEquals(50, detail.uiState.value.selectedEpisode)
         assertEquals(49, detail.uiState.value.playbackHistory?.episodeIndex)
@@ -398,7 +401,7 @@ class PlaybackDownloadIsolationTest {
             latest = WatchHistoryItem(1, video.id, video.name, "", SOURCE_KEY, 1,
                 "Episode 2", 7_000, 12_000, 58, false)
         }
-        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network, markerStore())) }
         loadDetail(detail)
         val loaded = withTimeout(TIMEOUT_MS) { detail.uiState.first { it.video == fresh && !it.showingSavedDetails } }
         assertEquals(1, loaded.selectedEpisode)
@@ -408,7 +411,7 @@ class PlaybackDownloadIsolationTest {
     @Test
     fun successfulCastKeepsItsOwnAdSkipIdentityAfterMenuCloses() = runBlocking {
         val series = video.copy(playUrl = "Local\$https://fixture.invalid/local.m3u8#Television\$$ORIGIN")
-        val detail = onMain { own(DetailViewModel(FixtureDetailBizPort(series), DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        val detail = onMain { own(DetailViewModel(FixtureDetailBizPort(series), DetailReducer(), cast, gateway, downloads, sessions, network, markerStore())) }
         loadDetail(detail)
         onMain {
             detail.handleIntent(DetailContract.UiIntent.OpenCastFlow(SOURCE_KEY, 1, video.id))
@@ -433,7 +436,7 @@ class PlaybackDownloadIsolationTest {
         val biz = FixtureDetailBizPort(video)
         biz.latest = WatchHistoryItem(1, video.id, video.name, "", SOURCE_KEY, 0,
             "Episode 1", 12_000, 12_000, 100, true)
-        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network, markerStore())) }
         loadDetail(detail)
         assertEquals(0, detail.uiState.value.selectedEpisode)
         assertEquals(true, detail.uiState.value.playbackHistory?.completed)
@@ -666,7 +669,7 @@ class PlaybackDownloadIsolationTest {
     fun detailRefreshesTheSavedSnapshotAfterReconnecting() = runBlocking {
         val biz = FixtureDetailBizPort(video).apply { cached = video.copy(name = "Saved title") }
         online.value = false
-        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network)) }
+        val detail = onMain { own(DetailViewModel(biz, DetailReducer(), cast, gateway, downloads, sessions, network, markerStore())) }
         loadDetail(detail)
         assertEquals("Saved title", detail.uiState.value.video?.name)
         assertEquals(0, biz.videoLoads)
@@ -714,14 +717,18 @@ class PlaybackDownloadIsolationTest {
                 hlsPlaybackGateway = gateway,
                 castController = cast,
                 network = network,
-                downloadManager = downloads
+                downloadManager = downloads,
+                playbackInspection = HlsPlaybackInspection(ingest, AdRecognitionService(rules, cache), cache),
+                markerStore = markerStore()
             )
         )
     }
 
     private suspend fun createDetail(): DetailViewModel = onMain {
-        own(DetailViewModel(FixtureDetailBizPort(video), DetailReducer(), cast, gateway, downloads, sessions, network))
+        own(DetailViewModel(FixtureDetailBizPort(video), DetailReducer(), cast, gateway, downloads, sessions, network, markerStore()))
     }
+
+    private fun markerStore() = PlaybackMarkerStore(context.getSharedPreferences("player_settings", Context.MODE_PRIVATE))
 
     private fun <T : ViewModel> own(viewModel: T): T {
         stores += ViewModelStore().also { it.put("fixture", viewModel) }

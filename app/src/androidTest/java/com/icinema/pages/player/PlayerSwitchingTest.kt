@@ -17,6 +17,11 @@ import com.icinema.cast.CastMedia
 import com.icinema.cast.CastSessionId
 import com.icinema.cast.CastState
 import com.icinema.data.local.AppDatabase
+import com.icinema.data.local.PlaybackMarkerStore
+import com.icinema.domain.model.PlaybackMarkerKey
+import com.icinema.domain.model.PlaybackMarkers
+import com.icinema.pages.player.core.ad.AdRecognitionService
+import com.icinema.pages.player.core.hls.HlsPlaybackInspection
 import com.icinema.data.local.dao.DownloadTaskDao
 import com.icinema.data.local.dao.PlaybackHistoryDao
 import com.icinema.data.local.entity.PlaybackHistoryEntity
@@ -87,6 +92,7 @@ class PlayerSwitchingTest {
     private lateinit var biz: GatedBizPort
     private lateinit var vm: PlayerViewModel
     private lateinit var store: ViewModelStore
+    private lateinit var markerStore: PlaybackMarkerStore
     private val cast = FixtureCastController()
     private val activeRequests = AtomicInteger()
     private val renewedPlaylists = AtomicInteger()
@@ -95,10 +101,13 @@ class PlayerSwitchingTest {
     private val network = NetworkStatus(online)
     @Volatile private var missingSegmentStatus: Int? = null
     @Volatile private var repairSegmentGate: Gate? = null
+    // These tests exercise clocks/session ownership, without a rendered video surface.
+    private var audioRenditionFixture = true
 
     @Before
     fun setUp() = runBlocking {
         context = IsolatedContext(InstrumentationRegistry.getInstrumentation().targetContext)
+        markerStore = PlaybackMarkerStore(context.getSharedPreferences("player_settings", Context.MODE_PRIVATE))
         database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
         history = database.playbackHistoryDao()
         downloadTasks = database.downloadTaskDao()
@@ -120,10 +129,13 @@ class PlayerSwitchingTest {
                     val errorStatus = missingSegmentStatus.takeIf { missingSegment }
                     if (url.encodedPath.endsWith("/119.aac")) repairSegmentGate?.let { runBlocking { it.hold() } }
                     val renewed = manifest && request.header("Cache-Control") == "no-cache"
-                    if (renewed) renewedPlaylists.incrementAndGet()
+                    // Count refresh attempts once per source, excluding its rendition playlists.
+                    if (renewed && url.encodedPath.endsWith("/index.m3u8")) renewedPlaylists.incrementAndGet()
                     val body = when {
                         errorStatus != null -> ByteArray(0)
+                        renewed && audioRenditionFixture && url.encodedPath.endsWith("/index.m3u8") -> AUDIO_MASTER.toByteArray()
                         renewed -> PLAYLIST.replace(Regex("(?m)^(\\d+\\.aac)$"), "renewed-$1").toByteArray()
+                        manifest && audioRenditionFixture && url.encodedPath.endsWith("/index.m3u8") -> AUDIO_MASTER.toByteArray()
                         manifest -> PLAYLIST.toByteArray()
                         else -> SILENT_AAC
                     }
@@ -139,19 +151,194 @@ class PlayerSwitchingTest {
         cache = HlsPersistentCache(cacheManager)
         val rules = HlsAdRuleStore(context, Gson())
         val rewriter = HlsManifestRewriter()
-        ingest = HlsIngestEngine(upstream, cache, rewriter, rules, network)
+        val recognition = AdRecognitionService(rules, cache)
+        ingest = HlsIngestEngine(upstream, cache, rewriter, rules, network, recognition)
         gateway = HlsPlaybackGateway(HlsDeliveryProxy(upstream, rewriter, cache, rules, ingest, network), ingest, rules)
         val sessions = PlaybackSessionCoordinator(gateway, cast)
-        downloads = EpisodeDownloadManager(upstream, cache, cacheManager, rewriter, rules, downloadTasks, network)
+        downloads = EpisodeDownloadManager(upstream, cache, cacheManager, rewriter, downloadTasks, network, recognition)
         onMain {
             store = ViewModelStore()
             vm = PlayerViewModel(
                 context, biz, PlayerReducer(),
                 PlaybackMediaSourceFactory(context, ResourceDataSpecResolver(ResourceUrlResolver())),
-                PlayerPreloadCoordinator(gateway), sessions, gateway, cast, network, downloads
+                PlayerPreloadCoordinator(gateway), sessions, gateway, cast, network, downloads,
+                HlsPlaybackInspection(ingest, recognition, cache), markerStore
             )
             store.put("player", vm)
         }
+    }
+
+    @Test
+    fun markersSkipIntroRespectLaterResumeAndDoNotLeakAcrossSources() = runBlocking {
+        audioRenditionFixture = true
+        markerStore.put(PlaybackMarkerKey(1L, "a"), PlaybackMarkers(introEndMs = 10_000L))
+        load()
+        onMain { assertTrue(vm.player.currentPosition in 10_000L..12_000L) }
+        intent(PlayerContract.UiIntent.SelectSource("b"))
+        awaitPrepared(1L, "b", 0)
+        onMain { assertTrue(vm.player.currentPosition < 2_000L) }
+        history.insert(PlaybackHistoryEntity(videoId = 1L, videoName = "Video 1", videoPic = "", sourceKey = "a",
+            episodeIndex = 1, episodeTitle = "Episode 1", positionMs = 20_000L, durationMs = 122_880L,
+            updatedAt = System.currentTimeMillis()))
+        intent(PlayerContract.UiIntent.SelectEpisode(1, "a"))
+        awaitPrepared(1L, "a", 1)
+        onMain { assertTrue(vm.player.currentPosition in 20_000L..22_000L) }
+    }
+
+    @Test
+    fun markerEditorPreviewsWithoutWritingAndSavesBothBoundariesOnce() = runBlocking {
+        audioRenditionFixture = true
+        load()
+        seekMarkerPaused(10_000L)
+        intent(PlayerContract.UiIntent.BeginMarkerEditing)
+        assertTrue(vm.uiState.value.markerEditing)
+        intent(PlayerContract.UiIntent.PreviewPlaybackMarker(12_000L))
+        await { onMain { vm.player.playbackState == Player.STATE_READY && vm.player.currentPosition >= 11_900L } }
+        assertTrue(markerStore.get(PlaybackMarkerKey(1L, "a")).isEmpty)
+        intent(PlayerContract.UiIntent.EndMarkerEditing)
+        onMain { assertFalse(vm.player.playWhenReady) }
+        assertTrue(markerStore.get(PlaybackMarkerKey(1L, "a")).isEmpty)
+        intent(PlayerContract.UiIntent.BeginMarkerEditing)
+        intent(PlayerContract.UiIntent.SavePlaybackMarkerRange(10_000L, 100_000L))
+        await { !vm.uiState.value.markerEditing && !vm.uiState.value.markerSaving }
+        assertEquals(PlaybackMarkers(10_000L, 100_000L), markerStore.get(PlaybackMarkerKey(1L, "a")))
+        intent(PlayerContract.UiIntent.TogglePlayPause)
+        await { onMain { vm.player.isPlaying } }
+        intent(PlayerContract.UiIntent.BeginMarkerEditing)
+        onMain { assertFalse(vm.player.playWhenReady) }
+        intent(PlayerContract.UiIntent.EndMarkerEditing)
+        await { onMain { vm.player.isPlaying } }
+    }
+
+    @Test
+    fun markerPreviewRecoveryKeepsEditingPausedAndAllowsSaving() = runBlocking {
+        audioRenditionFixture = true
+        missingSegmentStatus = 403
+        load()
+        intent(PlayerContract.UiIntent.BeginMarkerEditing)
+        val oldMedia = onMain { vm.player.currentMediaItem!!.mediaId }
+        intent(PlayerContract.UiIntent.PreviewPlaybackMarker(79_000L))
+        await { onMain { vm.player.currentMediaItem?.mediaId != oldMedia && vm.player.playbackState == Player.STATE_READY } }
+        assertTrue("Recovery must keep the unsaved editor open", vm.uiState.value.markerEditing)
+        onMain { assertFalse("Preview recovery must remain paused", vm.player.playWhenReady) }
+        intent(PlayerContract.UiIntent.SavePlaybackMarkerRange(10_000L, 100_000L))
+        await { !vm.uiState.value.markerEditing && !vm.uiState.value.markerSaving }
+        assertEquals(PlaybackMarkers(10_000L, 100_000L), markerStore.get(PlaybackMarkerKey(1L, "a")))
+    }
+
+    @Test
+    fun previewingTheSourceEndStillAllowsSavingTheRange() = runBlocking {
+        audioRenditionFixture = true
+        load()
+        intent(PlayerContract.UiIntent.BeginMarkerEditing)
+        val duration = vm.uiState.value.markerDurationMs
+        intent(PlayerContract.UiIntent.PreviewPlaybackMarker(duration))
+        await { onMain { vm.player.playbackState == Player.STATE_READY || vm.player.playbackState == Player.STATE_ENDED } }
+        intent(PlayerContract.UiIntent.SavePlaybackMarkerRange(10_000L, duration))
+        await { !vm.uiState.value.markerEditing && !vm.uiState.value.markerSaving }
+        assertEquals(PlaybackMarkers(introEndMs = 10_000L), markerStore.get(PlaybackMarkerKey(1L, "a")))
+        assertEquals(0, vm.uiState.value.selectedEpisodeIndex)
+    }
+
+    @Test
+    fun markerOutroCompletesCurrentEpisodeAndNextStartsAfterIntro() = runBlocking {
+        audioRenditionFixture = true
+        markerStore.put(PlaybackMarkerKey(1L, "a"), PlaybackMarkers(introEndMs = 2_000L, outroStartMs = 10_000L))
+        load()
+        intent(PlayerContract.UiIntent.ToggleAutoPlayNext)
+        // Directly position the real player just before the boundary, then let its clock cross it.
+        seekPaused(9_500L)
+        intent(PlayerContract.UiIntent.TogglePlayPause)
+        awaitPrepared(1L, "a", 1)
+        onMain { assertTrue(vm.player.currentPosition in 2_000L..4_000L) }
+        await { history.getPlaybackHistory(1L, "a", 0)?.completed == true }
+    }
+
+    @Test
+    fun markerEditorBackgroundExitDoesNotResumePlayback() = runBlocking {
+        audioRenditionFixture = true
+        load()
+        intent(PlayerContract.UiIntent.TogglePlayPause)
+        await { onMain { vm.player.isPlaying } }
+        intent(PlayerContract.UiIntent.BeginMarkerEditing)
+        intent(PlayerContract.UiIntent.OnLifecycleStop)
+        intent(PlayerContract.UiIntent.OnLifecycleStart)
+        assertFalse(vm.uiState.value.markerEditing)
+        onMain { assertFalse(vm.player.playWhenReady) }
+    }
+
+    @Test
+    fun manuallySeekingIntoOutroKeepsPlayingUntilSeekingBeforeIt() = runBlocking {
+        audioRenditionFixture = true
+        markerStore.put(PlaybackMarkerKey(1L, "a"), PlaybackMarkers(outroStartMs = 10_000L))
+        load()
+        intent(PlayerContract.UiIntent.ToggleAutoPlayNext)
+        intent(PlayerContract.UiIntent.SeekTo(11_000L))
+        intent(PlayerContract.UiIntent.TogglePlayPause)
+        await { onMain { vm.player.currentPosition >= 13_000L } }
+        assertEquals(0, vm.uiState.value.selectedEpisodeIndex)
+        intent(PlayerContract.UiIntent.SeekTo(9_500L))
+        awaitPrepared(1L, "a", 1)
+    }
+
+    @Test
+    fun savingOutroDoesNotImmediatelyAdvanceTheEditingPlayback() = runBlocking {
+        audioRenditionFixture = true
+        load()
+        intent(PlayerContract.UiIntent.ToggleAutoPlayNext)
+        seekMarkerPaused(10_000L)
+        intent(PlayerContract.UiIntent.BeginMarkerEditing)
+        intent(PlayerContract.UiIntent.SavePlaybackMarkerRange(0L, 10_000L))
+        await { markerStore.get(PlaybackMarkerKey(1L, "a")).outroStartMs == 10_000L && !vm.uiState.value.markerSaving }
+        intent(PlayerContract.UiIntent.EndMarkerEditing)
+        intent(PlayerContract.UiIntent.TogglePlayPause)
+        await { onMain { vm.player.currentPosition >= 12_000L } }
+        assertEquals(0, vm.uiState.value.selectedEpisodeIndex)
+    }
+
+    @Test
+    fun explicitRestartDoesNotForceAnotherIntroSkip() = runBlocking {
+        audioRenditionFixture = true
+        markerStore.put(PlaybackMarkerKey(1L, "a"), PlaybackMarkers(introEndMs = 10_000L))
+        load()
+        intent(PlayerContract.UiIntent.RestartFromBeginning)
+        await { onMain { vm.player.currentPosition < 2_000L && vm.player.playbackState == Player.STATE_READY } }
+        assertEquals(0, vm.uiState.value.selectedEpisodeIndex)
+        assertEquals(10_000L, markerStore.get(PlaybackMarkerKey(1L, "a")).introEndMs)
+    }
+
+    @Test
+    fun failedNewEpisodePreparationDoesNotCarryThePreviousMarkerExemptionIntoRetry() = runBlocking {
+        audioRenditionFixture = true
+        load()
+        seekMarkerPaused(10_000L)
+        intent(PlayerContract.UiIntent.BeginMarkerEditing)
+        intent(PlayerContract.UiIntent.SavePlaybackMarkerRange(0L, 10_000L))
+        await { !vm.uiState.value.markerSaving && markerStore.get(PlaybackMarkerKey(1L, "a")).outroStartMs != null }
+        intent(PlayerContract.UiIntent.EndMarkerEditing)
+        intent(PlayerContract.UiIntent.ToggleAutoPlayNext)
+        onMain { online.value = false }
+        intent(PlayerContract.UiIntent.SelectEpisode(1))
+        await { vm.uiState.value.selectedEpisodeIndex == 1 && vm.uiState.value.error != null }
+        onMain { online.value = true }
+        awaitPrepared(1L, "a", 1)
+        seekPaused(9_500L)
+        intent(PlayerContract.UiIntent.TogglePlayPause)
+        awaitPrepared(1L, "a", 2)
+    }
+
+    @Test
+    fun markerCannotBeSavedWhileSeekIsBuffering() = runBlocking {
+        audioRenditionFixture = true
+        load()
+        intent(PlayerContract.UiIntent.BeginMarkerEditing)
+        onMain {
+            vm.player.seekTo(90_000L)
+            assertEquals(Player.STATE_BUFFERING, vm.player.playbackState)
+            vm.handleIntent(PlayerContract.UiIntent.SavePlaybackMarkerRange(10_000L, 100_000L))
+        }
+        await { !vm.uiState.value.markerSaving }
+        assertTrue("A requested clock without a ready frame must not be saved", markerStore.get(PlaybackMarkerKey(1L, "a")).isEmpty)
     }
 
     @Test
@@ -622,6 +809,11 @@ class PlayerSwitchingTest {
         assertTrue("Fixture must have a real HLS duration", vm.player.duration > positionMs)
     }
 
+    private suspend fun seekMarkerPaused(positionMs: Long) {
+        seekPaused(positionMs)
+        await { onMain { vm.player.playbackState == Player.STATE_READY && !vm.uiState.value.isBuffering } }
+    }
+
     private suspend fun startCasting() {
         intent(PlayerContract.UiIntent.SelectCastDevice("fixture-device"))
         withTimeout(TIMEOUT_MS) { vm.uiState.first { it.castState.isCasting } }
@@ -843,5 +1035,13 @@ class PlayerSwitchingTest {
             repeat(120) { append("#EXTINF:1.024,\n$it.aac\n") }
             append("#EXT-X-ENDLIST\n")
         }
+        // This fixture has a real audio clock but no video Surface. Separate renditions
+        // use the supported non-video-inspection path rather than waiting for a video frame.
+        val AUDIO_MASTER = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Audio",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS="mp4a.40.2",AUDIO="audio"
+            media.m3u8
+        """.trimIndent()
     }
 }

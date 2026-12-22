@@ -1,6 +1,7 @@
 package com.icinema.pages.detail.ui
 
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -8,6 +9,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -16,10 +18,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.icinema.domain.model.PlayableEpisode
 import com.icinema.domain.model.WatchHistoryItem
+import com.icinema.domain.model.PlaybackMarkers
 import com.icinema.pages.widgets.*
 import kotlinx.coroutines.flow.first
 
@@ -37,6 +42,9 @@ internal fun DetailPlaybackSection(
     onCast: (EpisodeTarget) -> Unit,
     onDownload: (EpisodeTarget) -> Unit,
     videoTitle: String? = null,
+    markers: PlaybackMarkers = PlaybackMarkers(),
+    markerSaving: Boolean = false,
+    onToggleMarkers: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val contextKey = "$videoId/$currentSource"
@@ -83,6 +91,22 @@ internal fun DetailPlaybackSection(
                 Text("选集", style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f).semantics { heading() }
                         .then(if (hasMore) Modifier else Modifier.focusRequester(sectionFocus).focusable()))
+                if (currentSource != null) {
+                    val enabled = markers.introEndMs != null && markers.introEnabled ||
+                        markers.outroStartMs != null && markers.outroEnabled
+                    Row(Modifier.heightIn(min = 48.dp)
+                        .semantics { contentDescription = "启用片头片尾" }
+                        .toggleable(enabled, enabled = !markerSaving, role = Role.Switch, onValueChange = onToggleMarkers),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("片头片尾", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Switch(checked = enabled, onCheckedChange = null, enabled = !markerSaving)
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (entries.isEmpty()) "当前视频没有可用播放源" else stateLabel,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (hasMore) {
                     FilledTonalButton(
                         onClick = {
@@ -99,8 +123,6 @@ internal fun DetailPlaybackSection(
                     }
                 }
             }
-            Text(if (entries.isEmpty()) "当前视频没有可用播放源" else stateLabel,
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             EpisodePreview(entries, targetId, onPlay, { menu = it }, resumeId = historyId)
         }
 

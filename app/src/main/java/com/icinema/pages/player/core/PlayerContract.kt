@@ -3,6 +3,7 @@ package com.icinema.pages.player
 import com.icinema.domain.model.PlaySource
 import com.icinema.domain.model.PlayableEpisode
 import com.icinema.domain.model.Video
+import com.icinema.domain.model.PlaybackMarkers
 import com.icinema.cast.CastState
 import android.graphics.Bitmap
 import com.icinema.pages.player.core.AdPlaybackState
@@ -58,7 +59,11 @@ object PlayerContract {
         val isOffline: Boolean = false,
         val downloadRepair: DownloadRepair? = null,
         val presentedEpisode: PresentedEpisode? = null,
-        val adPlayback: AdPlaybackState = AdPlaybackState()
+        val adPlayback: AdPlaybackState = AdPlaybackState(),
+        val playbackMarkers: PlaybackMarkers = PlaybackMarkers(),
+        val markerEditing: Boolean = false,
+        val markerSaving: Boolean = false,
+        val markerDurationMs: Long = 0L
     ) {
         val downloadNeedsRepair: Boolean get() = downloadRepair != null
     }
@@ -93,6 +98,10 @@ object PlayerContract {
         data object ToggleAutoPlayNext : UiIntent
         data object ToggleGestureSeek : UiIntent
         data object MarkCurrentSegmentAsAd : UiIntent
+        data object BeginMarkerEditing : UiIntent
+        data object EndMarkerEditing : UiIntent
+        data class PreviewPlaybackMarker(val originalPositionMs: Long) : UiIntent
+        data class SavePlaybackMarkerRange(val startMs: Long, val endMs: Long) : UiIntent
         data class GestureSeek(val deltaMs: Long) : UiIntent
         data object OpenCastFlow : UiIntent
         data object RefreshCastDevices : UiIntent
@@ -112,6 +121,9 @@ object PlayerContract {
     }
 
     sealed interface Mutation {
+        data class MarkersChanged(val markers: PlaybackMarkers) : Mutation
+        data class MarkerEditingChanged(val editing: Boolean, val durationMs: Long = 0L) : Mutation
+        data class MarkerSavingChanged(val saving: Boolean) : Mutation
         data class EpisodePresented(val episode: PresentedEpisode?) : Mutation
         data class PreparationChanged(val preparing: Boolean) : Mutation
         data class LoadStarted(

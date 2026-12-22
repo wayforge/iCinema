@@ -223,7 +223,7 @@ class DlnaCastHandoffTest {
         val store = ViewModelStore()
         val downloads = EpisodeDownloadManager(
             hls.http, hls.cache, PlaybackCacheManager(context), hls.rewriter,
-            hls.rules, database.downloadTaskDao(), hls.network
+            database.downloadTaskDao(), hls.network, com.icinema.pages.player.core.ad.AdRecognitionService(hls.rules, hls.cache)
         )
         try {
             // Drain the manager's asynchronous DAO initialization before closing the test database.
@@ -231,7 +231,8 @@ class DlnaCastHandoffTest {
             val detail = withContext(Dispatchers.Main) {
                 DetailViewModel(
                     FakeDetailBizPort(), DetailReducer(), controller, hls.gateway,
-                    downloads, sessions, hls.network
+                    downloads, sessions, hls.network,
+                    com.icinema.data.local.PlaybackMarkerStore(context.getSharedPreferences("player_settings", Context.MODE_PRIVATE))
                 ).also { store.put("detail", it) }
             }
             val displayed = withTimeout(5_000) {
@@ -273,7 +274,8 @@ class DlnaCastHandoffTest {
         val cache = HlsPersistentCache(temp.newFolder(), maxBytes = 1_000_000L)
         val rewriter = HlsManifestRewriter()
         val rules = HlsAdRuleStore(context, Gson())
-        private val ingest = HlsIngestEngine(http, cache, rewriter, rules, network)
+        private val ingest = HlsIngestEngine(http, cache, rewriter, rules, network,
+            com.icinema.pages.player.core.ad.AdRecognitionService(rules, cache))
         private val delivery = HlsDeliveryProxy(http, rewriter, cache, rules, ingest, network)
         val gateway = HlsPlaybackGateway(delivery, ingest, rules)
     }

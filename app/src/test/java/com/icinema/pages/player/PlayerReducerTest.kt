@@ -7,6 +7,31 @@ import org.junit.Test
 class PlayerReducerTest {
     private val reducer = PlayerReducer()
 
+    @Test fun `marker editing exposes controls and selection clears editing duration`() {
+        val markers = com.icinema.domain.model.PlaybackMarkers(introEndMs = 90_000L)
+        var state = reducer.reduce(PlayerContract.UiState(controlsVisible = false), PlayerContract.Mutation.MarkersChanged(markers))
+        state = reducer.reduce(state, PlayerContract.Mutation.MarkerEditingChanged(true, 2_700_000L))
+        state = reducer.reduce(state, PlayerContract.Mutation.MarkerSavingChanged(true))
+        assertEquals(markers, state.playbackMarkers)
+        assertEquals(true, state.markerEditing)
+        assertEquals(true, state.controlsVisible)
+        val episode = com.icinema.domain.model.PlayableEpisode(1, "第2集", "https://example.test/2.m3u8", true)
+        state = reducer.reduce(state, PlayerContract.Mutation.EpisodeSelected(1, episode, true))
+        assertEquals(false, state.markerEditing)
+        assertEquals(false, state.markerSaving)
+        assertEquals(0L, state.markerDurationMs)
+    }
+
+    @Test fun `loading a different source clears the previous markers and editing session`() {
+        val state = reducer.reduce(PlayerContract.UiState(
+            playbackMarkers = com.icinema.domain.model.PlaybackMarkers(introEndMs = 90_000L),
+            markerEditing = true
+        ), PlayerContract.Mutation.LoadStarted(2L, "other", 0))
+        assertEquals(com.icinema.domain.model.PlaybackMarkers(), state.playbackMarkers)
+        assertEquals(false, state.markerEditing)
+        assertEquals(false, state.toChromeUi().markerEditing)
+    }
+
     @Test
     fun `next episode availability uses original identity rather than filtered count`() {
         val first = com.icinema.domain.model.PlayableEpisode(2, "第3集", "https://example.test/3.m3u8", true)
