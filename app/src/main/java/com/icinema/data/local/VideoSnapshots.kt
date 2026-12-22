@@ -89,7 +89,7 @@ class VideoSnapshots internal constructor(private val directory: File) {
         .filter { it.extension == "json" }.distinct()
 
     private fun List<Video>.cards(): List<Video> = map {
-        it.copy(actor = null, director = null, content = null, area = null, playFrom = null, playUrl = null, total = null)
+        it.copy(actor = null, director = null, content = null, area = null, playFrom = null, playUrl = null, total = null, structuredPlaySources = null)
     }
 
     private fun searchKey(query: String): String = MessageDigest.getInstance("SHA-256")

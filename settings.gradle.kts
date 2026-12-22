@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "iCinema"
 include(":app")
- 
+include(":source-api", ":source-runtime-android")

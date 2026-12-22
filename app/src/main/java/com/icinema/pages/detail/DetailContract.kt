@@ -5,6 +5,8 @@ import com.icinema.domain.model.Video
 import com.icinema.domain.model.WatchHistoryItem
 import com.icinema.domain.model.PlaybackMarkerKey
 import com.icinema.domain.model.PlaybackMarkers
+import com.icinema.domain.model.PlayableEpisode
+import com.icinema.domain.model.DownloadTask
 import com.icinema.pages.widgets.EpisodeTarget
 
 object DetailContract {
@@ -28,7 +30,9 @@ object DetailContract {
         val isOffline: Boolean = false,
         val showingSavedDetails: Boolean = false,
         val playbackMarkers: PlaybackMarkers = PlaybackMarkers(),
-        val markerSaving: Boolean = false
+        val markerSaving: Boolean = false,
+        val downloadTasks: List<DownloadTask> = emptyList(),
+        val isBatchSubmitting: Boolean = false
     )
 
     sealed interface UiIntent {
@@ -53,6 +57,7 @@ object DetailContract {
         data object ToggleFavorite : UiIntent
         data object ClearVideo : UiIntent
         data class DownloadEpisode(val episodeIndex: Int, val sourceKey: String? = null, val videoId: Long? = null) : UiIntent
+        data class DownloadEpisodes(val videoId: Long, val sourceKey: String, val episodes: List<PlayableEpisode>) : UiIntent
     }
 
     sealed interface UiEffect {
@@ -61,6 +66,8 @@ object DetailContract {
     }
 
     sealed interface Mutation {
+        data class DownloadsChanged(val tasks: List<DownloadTask>) : Mutation
+        data class BatchSubmitting(val submitting: Boolean) : Mutation
         data class MarkersChanged(val markers: PlaybackMarkers, val saving: Boolean) : Mutation
         data class LoadStarted(val videoId: Long) : Mutation
         data class LoadSucceeded(

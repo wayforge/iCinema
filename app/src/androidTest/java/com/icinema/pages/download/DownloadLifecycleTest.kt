@@ -344,9 +344,97 @@ class DownloadLifecycleTest {
         }
     }
 
-    private fun startManager() {
-        downloads = EpisodeDownloadManager(client, cache, cacheManager, HlsManifestRewriter(), dao, testNetworkStatus(),
+    private fun startManager(taskDao: DownloadTaskDao = dao) {
+        downloads = EpisodeDownloadManager(client, cache, cacheManager, HlsManifestRewriter(), taskDao, testNetworkStatus(),
             com.icinema.pages.player.core.ad.AdRecognitionService(HlsAdRuleStore(context, Gson()), cache))
+    }
+
+    private fun request(episode: String) = EpisodeDownloadRequest(42, "Batch fixture", episode, 0, "fixture", root(episode))
+
+    @Test fun batchSkipsCompletedAndActiveResumesPausedAndCountsInvalidInput() = runBlocking {
+        startManager()
+        downloads.tasks.first()
+        val a = enqueue("a")
+        awaitStatus(a, DownloadTask.STATUS_COMPLETED)
+        val gate = fixture.holdOnce("/b/1.ts")
+        val b = enqueue("b")
+        awaitEntered(gate)
+        val c = dao.insert(entity("c", DownloadTask.STATUS_QUEUED))
+        val d = dao.insert(entity("d", DownloadTask.STATUS_PAUSED))
+        val result = downloads.enqueueBatch(listOf(request("a"), request("b"), request("c"), request("d"),
+            request("e"), request("e"), request("bad").copy(sourceUrl = "https://download.fixture/bad.mp4")))
+        assertEquals(BatchDownloadResult(added = 2, skipped = 4, failed = 1), result)
+        assertEquals(DownloadTask.STATUS_COMPLETED, dao.getById(a)?.status)
+        assertEquals(DownloadTask.STATUS_RUNNING, dao.getById(b)?.status)
+        assertEquals(DownloadTask.STATUS_QUEUED, dao.getById(c)?.status)
+        assertEquals(DownloadTask.STATUS_QUEUED, dao.getById(d)?.status)
+        assertEquals(5, dao.getAll().size)
+        gate.release.countDown()
+        withTimeout(TIMEOUT_MS) { dao.observeAll().first { rows -> rows.size == 5 && rows.all { it.status == DownloadTask.STATUS_COMPLETED } } }
+        assertEquals("Completed episode must not download again", 1, fixture.count("/a/1.ts"))
+        assertEquals(1, fixture.count("/e/1.ts"))
+        assertEquals(listOf("/a/index.m3u8", "/b/index.m3u8", "/c/index.m3u8", "/d/index.m3u8", "/e/index.m3u8"),
+            fixture.playlistOrder.toList())
+    }
+
+    @Test fun overlappingConcurrentBatchesKeepStableTasksAndDownloadEachEpisodeOnce() = runBlocking {
+        startManager()
+        val results = (1..8).map { async(Dispatchers.IO) {
+            downloads.enqueueBatch(listOf(request("a"), request("b")))
+        } }.awaitAll()
+        assertEquals(2, results.sumOf { it.added })
+        assertEquals(14, results.sumOf { it.skipped })
+        assertEquals(0, results.sumOf { it.failed })
+        withTimeout(TIMEOUT_MS) { dao.observeAll().first { rows -> rows.size == 2 && rows.all { it.status == DownloadTask.STATUS_COMPLETED } } }
+        assertEquals(1, fixture.count("/a/1.ts"))
+        assertEquals(1, fixture.count("/b/1.ts"))
+        assertEquals(BatchDownloadResult(0, 0, 0), downloads.enqueueBatch(emptyList()))
+    }
+
+    @Test fun resumedOldTasksKeepTheSelectedBatchOrderBehindExistingQueue() = runBlocking {
+        startManager()
+        downloads.tasks.first()
+        val gate = fixture.holdOnce("/a/1.ts")
+        enqueue("a")
+        awaitEntered(gate)
+        dao.insert(entity("c", DownloadTask.STATUS_PAUSED).copy(createdAt = 1, updatedAt = 1))
+        assertEquals(BatchDownloadResult(2, 0, 0), downloads.enqueueBatch(listOf(request("b"), request("c"))))
+        gate.release.countDown()
+        withTimeout(TIMEOUT_MS) { dao.observeAll().first { rows -> rows.size == 3 && rows.all { it.status == DownloadTask.STATUS_COMPLETED } } }
+        assertEquals(listOf("/a/index.m3u8", "/b/index.m3u8", "/c/index.m3u8"), fixture.playlistOrder.toList())
+    }
+
+    @Test fun leavingDetailAfterBatchInsertionDoesNotStrandAcceptedTasks() = runBlocking {
+        val inserted = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        startManager(object : DownloadTaskDao by dao {
+            override suspend fun insert(entity: DownloadTaskEntity): Long {
+                val id = dao.insert(entity)
+                inserted.complete(Unit)
+                release.await()
+                return id
+            }
+        })
+        val submission = async(Dispatchers.IO) { downloads.enqueueBatch(listOf(request("a"), request("b"))) }
+        withTimeout(TIMEOUT_MS) { inserted.await() }
+        submission.cancel()
+        release.complete(Unit)
+        submission.join()
+        val accepted = dao.getBySourceUrl(root("a"))!!
+        awaitStatus(accepted.id, DownloadTask.STATUS_COMPLETED)
+        assertNull("Cancellation stops accepting the rest of the selection", dao.getBySourceUrl(root("b")))
+    }
+
+    @Test fun oneStorageFailureDoesNotDiscardTheRestOfTheBatch() = runBlocking {
+        startManager(object : DownloadTaskDao by dao {
+            override suspend fun getBySourceUrl(sourceUrl: String): DownloadTaskEntity? {
+                if (sourceUrl == root("b")) throw IOException("Fixture storage failure")
+                return dao.getBySourceUrl(sourceUrl)
+            }
+        })
+        assertEquals(BatchDownloadResult(2, 0, 1), downloads.enqueueBatch(listOf(request("a"), request("b"), request("c"))))
+        withTimeout(TIMEOUT_MS) { dao.observeAll().first { rows -> rows.size == 2 && rows.all { it.status == DownloadTask.STATUS_COMPLETED } } }
+        assertEquals(0, fixture.count("/b/index.m3u8"))
     }
 
     private suspend fun enqueue(episode: String): Long = downloads.enqueue(
@@ -428,6 +516,7 @@ class DownloadLifecycleTest {
     }
 
     private class HttpFixture : Interceptor {
+        val playlistOrder = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val totalRequests = AtomicInteger()
         val activeBodies = AtomicInteger()
         val gates = mutableListOf<BodyGate>()
@@ -447,6 +536,7 @@ class DownloadLifecycleTest {
         override fun intercept(chain: Interceptor.Chain): Response {
             val request = chain.request()
             val path = request.url.encodedPath
+            if (path.endsWith(".m3u8")) playlistOrder.add(path)
             check(request.url.host == "download.fixture") { "External traffic is forbidden: ${request.url}" }
             totalRequests.incrementAndGet()
             counts.getOrPut(path) { AtomicInteger() }.incrementAndGet()

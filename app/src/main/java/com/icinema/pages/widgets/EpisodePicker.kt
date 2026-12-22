@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -52,7 +53,8 @@ data class EpisodeItemUi(
     val title: String,
     val canCopy: Boolean = true,
     val canCast: Boolean = true,
-    val canDownload: Boolean = true
+    val canDownload: Boolean = true,
+    val isDownloaded: Boolean = false
 ) {
     val id: String get() = target.id
     val displayTitle: String get() = title.ifBlank { "第${target.episodeIndex + 1}集" }
@@ -273,14 +275,20 @@ private fun EpisodeCell(
                 .semantics(mergeDescendants = true) {
                     contentDescription = "播放$label"
                     selected = current
-                    if (current || resume) stateDescription = if (current) "当前剧集" else "上次观看"
+                    val states = listOfNotNull(if (current) "当前剧集" else if (resume) "上次观看" else null,
+                        if (item.isDownloaded) "已下载" else null)
+                    if (states.isNotEmpty()) stateDescription = states.joinToString("，")
                 }.clickable(role = Role.Button) { onPlay(item.target) }
                 .padding(horizontal = if (isShortEpisodeTitle(item.title)) 6.dp else 12.dp, vertical = 8.dp),
                 horizontalArrangement = if (isShortEpisodeTitle(item.title)) Arrangement.Center else Arrangement.Start,
                 verticalAlignment = Alignment.CenterVertically) {
                 if (current) Icon(Icons.Default.PlayArrow, null, Modifier.size(14.dp))
                 Text(if (isShortEpisodeTitle(item.title)) denseEpisodeLabel(item.title, item.target.episodeIndex) else label,
-                    style = MaterialTheme.typography.labelLarge)
+                    modifier = Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge)
+                if (item.isDownloaded) {
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.Default.DownloadDone, "${label}已下载", Modifier.size(14.dp))
+                }
             }
             if (item.canCopy || item.canCast || item.canDownload) {
                 val moreFocus = remember { FocusRequester() }

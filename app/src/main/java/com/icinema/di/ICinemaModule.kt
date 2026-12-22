@@ -1,7 +1,10 @@
 package com.icinema.di
 
 import com.google.gson.Gson
-import com.icinema.data.api.CmsApiService
+import com.icinema.source.api.ContentGateway
+import com.icinema.source.runtime.CmsSource
+import com.icinema.source.runtime.PluginDefinition
+import com.icinema.source.runtime.PluginManager
 import com.icinema.data.local.VideoSnapshots
 import com.icinema.data.network.NetworkStatus
 import com.icinema.data.network.ResourceDomainInterceptor
@@ -14,8 +17,6 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import okhttp3.OkHttpClient
 import android.util.Log
-import retrofit2.Retrofit
-import retrofit2.converter.gson.GsonConverterFactory
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 import javax.inject.Named
@@ -37,19 +38,6 @@ object ICinemaModule {
 
     @Provides
     @Singleton
-    fun provideRetrofit(
-        gson: Gson,
-        okHttpClient: OkHttpClient
-    ): Retrofit {
-        return Retrofit.Builder()
-            .baseUrl(BASE_URL)
-            .client(okHttpClient)
-            .addConverterFactory(GsonConverterFactory.create(gson))
-            .build()
-    }
-
-    @Provides
-    @Singleton
     fun provideOkHttpClient(resourceUrlResolver: ResourceUrlResolver): OkHttpClient {
         return OkHttpClient.Builder()
             // Migrate only outbound requests, keeping stored URLs and HLS cache keys intact.
@@ -67,9 +55,18 @@ object ICinemaModule {
 
     @Provides
     @Singleton
-    fun provideCmsApiService(retrofit: Retrofit): CmsApiService {
-        return retrofit.create(CmsApiService::class.java)
-    }
+    fun providePluginManager(@ApplicationContext context: Context, okHttpClient: OkHttpClient): PluginManager =
+        PluginManager(
+            java.io.File(context.noBackupFilesDir, "content-plugin-updates"),
+            "https://raw.githubusercontent.com/wayforge/icinema-plugins/main/manifest.json",
+            listOf(PluginDefinition("cms", CmsSource.bundledScript())),
+            okHttpClient
+        )
+
+    @Provides
+    @Singleton
+    fun provideContentGateway(plugins: PluginManager): ContentGateway =
+        plugins.gateway("legacy-cms", "cms", BASE_URL)
 
     @Provides
     @Singleton
@@ -88,7 +85,7 @@ object ICinemaModule {
     @Provides
     @Singleton
     fun provideCmsRepository(
-        apiService: CmsApiService,
+        gateway: ContentGateway,
         categoryDao: com.icinema.data.local.dao.CategoryDao,
         playbackHistoryDao: com.icinema.data.local.dao.PlaybackHistoryDao,
         favoriteDao: com.icinema.data.local.dao.FavoriteDao,
@@ -99,7 +96,7 @@ object ICinemaModule {
         @Named("session_prefs") sessionPrefs: SharedPreferences
     ): ICmsRepository {
         return CmsRepositoryImpl(
-            apiService,
+            gateway,
             categoryDao,
             playbackHistoryDao,
             favoriteDao,

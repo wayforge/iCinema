@@ -4,12 +4,14 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.icinema.domain.model.PlayableEpisode
 import com.icinema.domain.model.WatchHistoryItem
 import com.icinema.domain.model.PlaybackMarkers
+import com.icinema.pages.detail.EpisodeDownloadState
 import com.icinema.pages.widgets.*
 import kotlinx.coroutines.flow.first
 
@@ -45,12 +48,16 @@ internal fun DetailPlaybackSection(
     markers: PlaybackMarkers = PlaybackMarkers(),
     markerSaving: Boolean = false,
     onToggleMarkers: (Boolean) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    downloadStates: Map<Int, EpisodeDownloadState> = emptyMap(),
+    batchSubmitting: Boolean = false,
+    onDownloadBatch: ((List<PlayableEpisode>) -> Unit)? = null
 ) {
     val contextKey = "$videoId/$currentSource"
-    val entries = remember(videoId, currentSource, currentEpisodes) {
+    val entries = remember(videoId, currentSource, currentEpisodes, downloadStates) {
         currentEpisodes.map { EpisodeItemUi(EpisodeTarget(videoId, currentSource.orEmpty(), it.index), it.title,
-            canCast = it.isHls, canDownload = it.isHls) }
+            canCast = it.isHls, canDownload = it.isHls,
+            isDownloaded = downloadStates[it.index] == EpisodeDownloadState.DOWNLOADED) }
     }
     val targetId = entries.firstOrNull { it.target.episodeIndex == selectedEpisode }?.id
     val historyId = history?.takeIf { it.videoId == videoId && it.sourceKey == currentSource }
@@ -58,6 +65,7 @@ internal fun DetailPlaybackSection(
     var pickerContext by remember { mutableStateOf<String?>(null) }
     val expanded = pickerContext == contextKey
     var menu by remember { mutableStateOf<EpisodeTarget?>(null) }
+    var batchOpen by remember(contextKey) { mutableStateOf(false) }
     val fullPickerFocus = remember { FocusRequester() }
     val sectionFocus = remember { FocusRequester() }
     val pickerCloseFocus = remember { FocusRequester() }
@@ -123,6 +131,14 @@ internal fun DetailPlaybackSection(
                     }
                 }
             }
+            if (onDownloadBatch != null && currentEpisodes.any { it.isHls }) {
+                TextButton(onClick = { batchOpen = true }, enabled = !batchSubmitting,
+                    modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(Icons.Default.Download, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("批量下载")
+                }
+            }
             EpisodePreview(entries, targetId, onPlay, { menu = it }, resumeId = historyId)
         }
 
@@ -154,6 +170,15 @@ internal fun DetailPlaybackSection(
         } else {
             if (restoreFocus) RestoreEpisodeFocus(if (hasMore) fullPickerFocus else sectionFocus) { restoreFocus = false }
             episodeMenu()
+        }
+        if (batchOpen && onDownloadBatch != null) {
+            key(contextKey) {
+                BatchDownloadSheet(videoTitle.orEmpty(), currentSource.orEmpty(), currentEpisodes, downloadStates,
+                    batchSubmitting, onDismiss = { batchOpen = false }, onSubmit = {
+                        onDownloadBatch(it)
+                        batchOpen = false
+                    })
+            }
         }
     }
 }

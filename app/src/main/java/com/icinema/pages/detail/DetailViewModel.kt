@@ -13,6 +13,8 @@ import com.icinema.domain.model.PlayableEpisode
 import com.icinema.domain.model.Video
 import com.icinema.domain.model.WatchHistoryItem
 import com.icinema.pages.download.EpisodeDownloadManager
+import com.icinema.pages.download.EpisodeDownloadRequest
+import kotlinx.coroutines.CancellationException
 import com.icinema.pages.player.core.PlaybackSessionCoordinator
 import com.icinema.pages.player.core.hls.HlsPlaybackGateway
 import com.icinema.pages.player.core.hls.HlsProxyTarget
@@ -64,6 +66,7 @@ class DetailViewModel @Inject constructor(
     private val markerWrites = mutableSetOf<PlaybackMarkerKey>()
 
     init {
+        viewModelScope.launch { downloadManager.tasks.collect { commit(DetailContract.Mutation.DownloadsChanged(it)) } }
         viewModelScope.launch { markerStore.entries.collect { refreshMarkers() } }
         viewModelScope.launch {
             network.online.collectLatest { online ->
@@ -115,6 +118,35 @@ class DetailViewModel @Inject constructor(
             DetailContract.UiIntent.ToggleFavorite -> toggleFavorite()
             DetailContract.UiIntent.ClearVideo -> clearVideo()
             is DetailContract.UiIntent.DownloadEpisode -> downloadEpisode(intent)
+            is DetailContract.UiIntent.DownloadEpisodes -> downloadEpisodes(intent)
+        }
+    }
+
+    private fun downloadEpisodes(intent: DetailContract.UiIntent.DownloadEpisodes) {
+        val state = _uiState.value
+        if (state.isBatchSubmitting || intent.episodes.isEmpty()) return
+        val video = state.video?.takeIf { it.id == intent.videoId } ?: return
+        if (state.selectedPlaySource != intent.sourceKey) return
+        val source = video.playSources.firstOrNull { it.key == intent.sourceKey } ?: return
+        if (intent.episodes.any { !it.isHls || it !in source.episodes }) return
+        val requests = intent.episodes.distinctBy { it.index }.sortedBy { it.index }.map {
+            EpisodeDownloadRequest(video.id, video.name, it.title.ifBlank { "第${it.index + 1}集" },
+                it.index, source.key, it.url)
+        }
+        commit(DetailContract.Mutation.BatchSubmitting(true))
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { downloadManager.enqueueBatch(requests) }
+                emitEffect(DetailContract.UiEffect.ShowMessage(
+                    "已加入 ${result.added} 集，跳过 ${result.skipped} 集" +
+                        if (result.failed > 0) "，失败 ${result.failed} 集" else ""))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                emitEffect(DetailContract.UiEffect.ShowMessage("批量加入下载失败，请重试"))
+            } finally {
+                commit(DetailContract.Mutation.BatchSubmitting(false))
+            }
         }
     }
 

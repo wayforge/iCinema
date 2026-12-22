@@ -5,6 +5,7 @@ import com.icinema.data.local.dao.DownloadTaskDao
 import com.icinema.data.local.entity.DownloadTaskEntity
 import com.icinema.data.network.NetworkStatus
 import com.icinema.domain.model.DownloadTask
+import com.icinema.domain.model.isSupportedHlsUrl
 import com.icinema.pages.player.core.PlaybackCacheManager
 import com.icinema.pages.player.core.hls.HlsManifestRewriter
 import com.icinema.pages.player.core.hls.HlsPersistentCache
@@ -20,10 +21,12 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +37,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -60,6 +64,7 @@ class EpisodeDownloadManager @Inject constructor(
     private val statsRequests = Channel<Unit>(Channel.CONFLATED)
     // Accessed only with commandMutex. Each attempt owns its own cancellation and Call.
     private var active: ActiveDownload? = null
+    private var lastQueuedAt = 0L
 
     private val _cacheBytes = MutableStateFlow(0L)
     val cacheBytes: StateFlow<Long> = _cacheBytes.asStateFlow()
@@ -118,28 +123,7 @@ class EpisodeDownloadManager @Inject constructor(
         }
         return try {
             val id = commandMutex.withLock {
-                val existing = dao.getBySourceUrl(url)
-                val id = if (existing != null) {
-                    // An explicit download request also verifies a previously completed tree.
-                    if (existing.status != DownloadTask.STATUS_RUNNING &&
-                        existing.status != DownloadTask.STATUS_QUEUED
-                    ) {
-                        dao.updateStatus(existing.id, DownloadTask.STATUS_QUEUED, System.currentTimeMillis())
-                    }
-                    existing.id
-                } else {
-                    dao.insert(
-                        DownloadTaskEntity(
-                            videoId = videoId,
-                            videoName = videoName,
-                            episodeTitle = episodeTitle,
-                            episodeIndex = episodeIndex,
-                            sourceKey = sourceKey,
-                            sourceUrl = url,
-                            status = DownloadTask.STATUS_QUEUED
-                        )
-                    )
-                }
+                val id = enqueueLocked(EpisodeDownloadRequest(videoId, videoName, episodeTitle, episodeIndex, sourceKey, url))
                 startNextLocked()
                 id
             }
@@ -150,6 +134,60 @@ class EpisodeDownloadManager @Inject constructor(
             Result.failure(error)
         }
     }
+
+    /** Unlike an explicit single-episode retry, a batch never requeues a complete offline copy. */
+    suspend fun enqueueBatch(requests: List<EpisodeDownloadRequest>): BatchDownloadResult = commandMutex.withLock {
+        var added = 0
+        var skipped = 0
+        var failed = 0
+        val seen = mutableSetOf<String>()
+        for (request in requests) {
+            currentCoroutineContext().ensureActive()
+            val url = request.sourceUrl.trim()
+            if (request.videoId <= 0 || request.episodeIndex < 0 || request.sourceKey.isBlank() || !isSupportedHlsUrl(url)) {
+                failed++
+                continue
+            }
+            if (!seen.add(url)) { skipped++; continue }
+            try {
+                val existing = dao.getBySourceUrl(url)
+                if (existing != null && (existing.status == DownloadTask.STATUS_RUNNING ||
+                    existing.status == DownloadTask.STATUS_QUEUED ||
+                    existing.status == DownloadTask.STATUS_COMPLETED && existing.progress == 100)) {
+                    skipped++
+                    continue
+                }
+                // Once accepted, finish the short database/start handoff even if the detail leaves.
+                withContext(NonCancellable) {
+                    enqueueLocked(request.copy(sourceUrl = url))
+                    startNextLocked()
+                }
+                added++
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                failed++
+            }
+        }
+        BatchDownloadResult(added, skipped, failed)
+    }
+
+    private suspend fun enqueueLocked(request: EpisodeDownloadRequest): Long {
+        val existing = dao.getBySourceUrl(request.sourceUrl)
+        if (existing != null) {
+            // An explicit single download also verifies a previously completed tree.
+            if (existing.status != DownloadTask.STATUS_RUNNING && existing.status != DownloadTask.STATUS_QUEUED) {
+                dao.updateStatus(existing.id, DownloadTask.STATUS_QUEUED, nextQueuedAt())
+            }
+            return existing.id
+        }
+        return dao.insert(DownloadTaskEntity(videoId = request.videoId, videoName = request.videoName,
+            episodeTitle = request.episodeTitle, episodeIndex = request.episodeIndex, sourceKey = request.sourceKey,
+            sourceUrl = request.sourceUrl, status = DownloadTask.STATUS_QUEUED, updatedAt = nextQueuedAt()))
+    }
+
+    // The queue uses submission time, including retries; millisecond ties retain the selected order.
+    private fun nextQueuedAt(): Long = maxOf(System.currentTimeMillis(), lastQueuedAt + 1).also { lastQueuedAt = it }
 
     fun pause(taskId: Long) {
         command {
@@ -170,7 +208,7 @@ class EpisodeDownloadManager @Inject constructor(
             if (task.status != DownloadTask.STATUS_RUNNING &&
                 task.status != DownloadTask.STATUS_QUEUED
             ) {
-                dao.updateStatus(taskId, DownloadTask.STATUS_QUEUED, System.currentTimeMillis())
+                dao.updateStatus(taskId, DownloadTask.STATUS_QUEUED, nextQueuedAt())
             }
             startNextLocked()
         }
@@ -230,7 +268,8 @@ class EpisodeDownloadManager @Inject constructor(
 
     private suspend fun startNextLocked() {
         if (active != null || !network.online.value) return
-        val next = dao.getAll().firstOrNull { it.status == DownloadTask.STATUS_QUEUED } ?: return
+        val next = dao.getAll().filter { it.status == DownloadTask.STATUS_QUEUED }
+            .minWithOrNull(compareBy<DownloadTaskEntity> { it.updatedAt }.thenBy { it.id }) ?: return
         dao.updateStatus(next.id, DownloadTask.STATUS_RUNNING, System.currentTimeMillis())
         val attempt = ActiveDownload(next.id)
         attempt.job = scope.launch(start = CoroutineStart.LAZY) { runTask(next, attempt) }

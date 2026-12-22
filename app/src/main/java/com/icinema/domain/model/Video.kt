@@ -20,7 +20,9 @@ data class Video(
     val typeName: String?,
     val playFrom: String?,
     val playUrl: String?,
-    val total: Int?
+    val total: Int?,
+    // Null only for legacy cached records; new remote data never reconstructs CMS strings.
+    val structuredPlaySources: List<PlaySource>? = null
 ) {
     val playSources: List<PlaySource>
         get() = toPlaySources()
@@ -34,6 +36,7 @@ data class Video(
         }
 
     fun toPlaySources(): List<PlaySource> {
+        structuredPlaySources?.let { return it }
         if (playFrom.isNullOrBlank() || playUrl.isNullOrBlank()) return emptyList()
 
         val sourceList = playFrom.split("$$$")

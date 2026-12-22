@@ -2,40 +2,9 @@ package com.icinema.data.mappers
 
 import com.icinema.data.local.entity.CategoryEntity
 import com.icinema.data.model.Category
-import com.icinema.data.model.CategoryResponse
 import com.icinema.data.model.Video
-import com.icinema.data.model.VideoResponse
 import com.icinema.domain.model.Category as DomainCategory
 import com.icinema.domain.model.Video as DomainVideo
-
-// ==================== API Response 转 Data 层模型 ====================
-
-fun CategoryResponse.toData(): Category {
-    return Category(
-        id = id,
-        name = name,
-        parentId = parentId
-    )
-}
-
-fun VideoResponse.toData(): Video {
-    return Video(
-        id = id,
-        name = name,
-        pic = pic ?: "",
-        picThumb = picThumb,
-        actor = actor,
-        director = director,
-        content = content,
-        area = area,
-        year = year,
-        typeId = typeId,
-        typeName = typeName,
-        playFrom = playFrom,
-        playUrl = playUrl,
-        total = total
-    )
-}
 
 // ==================== Entity 转 Data 层模型 ====================
 

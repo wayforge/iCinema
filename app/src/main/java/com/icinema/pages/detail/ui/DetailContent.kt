@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.icinema.cast.ui.CastDeviceSheetContent
 import com.icinema.cast.ui.CastMiniController
 import com.icinema.pages.detail.DetailContract
+import com.icinema.pages.detail.episodeDownloadState
 import com.icinema.pages.detail.preview.detailPreviewState
 import com.icinema.pages.widgets.ErrorScreen
 import com.icinema.pages.widgets.LibraryEmptyState
@@ -168,6 +169,9 @@ private fun DetailSuccessContent(
     val source = playSources.firstOrNull { it.key == state.selectedPlaySource } ?: playSources.firstOrNull()
     val currentSource = source?.key
     val currentEpisodes = source?.episodes.orEmpty()
+    val downloadStates = remember(video.id, currentSource, currentEpisodes, state.downloadTasks) {
+        currentEpisodes.associate { it.index to episodeDownloadState(video.id, currentSource.orEmpty(), it, state.downloadTasks) }
+    }
     val selectedEpisode = currentEpisodes.firstOrNull { it.index == state.selectedEpisode } ?: currentEpisodes.firstOrNull()
     var episodeBrowse by remember(video.id, currentSource) { mutableStateOf(EpisodeBrowseState()) }
 
@@ -220,7 +224,12 @@ private fun DetailSuccessContent(
                 onToggleMarkers = { enabled ->
                     currentSource?.let { onIntent(DetailContract.UiIntent.SetPlaybackMarkersEnabled(PlaybackMarkerKey(video.id, it), enabled)) }
                 },
-                modifier = Modifier.padding(horizontal = 20.dp)
+                modifier = Modifier.padding(horizontal = 20.dp),
+                downloadStates = downloadStates,
+                batchSubmitting = state.isBatchSubmitting,
+                onDownloadBatch = { episodes ->
+                    currentSource?.let { onIntent(DetailContract.UiIntent.DownloadEpisodes(video.id, it, episodes)) }
+                }
             )
         }
     }

@@ -62,6 +62,7 @@ internal fun recentSearchVideosAfterOpen(recent: List<Video>, video: Video): Lis
         typeId = null,
         playFrom = null,
         playUrl = null,
+        structuredPlaySources = null,
         total = null
     )
     return (listOf(card) + recent.filterNot { it.id == card.id }).take(MAX_RECENT_VIDEOS)

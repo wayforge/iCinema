@@ -1,6 +1,7 @@
 package com.icinema.pages.detail
 
 import android.view.ViewGroup
+import android.content.res.Configuration
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -9,6 +10,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -24,6 +26,7 @@ import com.icinema.pages.widgets.*
 import com.icinema.ui.theme.iCinemaTheme
 import com.icinema.pages.detail.ui.DetailContent
 import com.icinema.pages.detail.ui.DetailPlaybackSection
+import com.icinema.pages.detail.ui.BatchDownloadSheet
 import com.icinema.domain.model.PlayableEpisode
 import com.icinema.domain.model.Video
 import com.icinema.domain.model.WatchHistoryItem
@@ -40,6 +43,93 @@ class DetailUiTest {
 
     private fun playableEpisodes(count: Int) = List(count) {
         PlayableEpisode(it, "第${it + 1}集", "https://example.test/$it.m3u8", isHls = true)
+    }
+
+    @Test fun batchSelectionSkipsUnavailableEpisodesAndSubmitsWithoutPlaying() {
+        val selected = mutableListOf<List<PlayableEpisode>>()
+        compose.setContent { iCinemaTheme {
+            BatchDownloadSheet("测试剧", "source-a", playableEpisodes(4),
+                mapOf(0 to EpisodeDownloadState.DOWNLOADED, 1 to EpisodeDownloadState.QUEUED),
+                submitting = false, onDismiss = {}, onSubmit = selected::add)
+        } }
+        compose.onNodeWithText("下载已选 0 集").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("选择第1集").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("选择第2集").assertIsNotEnabled()
+        compose.onNodeWithText("全选未下载").performClick()
+        compose.onNodeWithContentDescription("选择第3集").assertIsOn()
+        compose.onNodeWithContentDescription("选择第4集").assertIsOn()
+        compose.onNodeWithText("下载已选 2 集").performClick()
+        compose.runOnIdle { assertEquals(listOf(playableEpisodes(4).drop(2)), selected) }
+    }
+
+    @Test fun completedIconUpdatesWithoutLosingPlaybackStateAndDisappearsOnRepair() {
+        var downloaded by mutableStateOf(false)
+        val target = EpisodeTarget(42, "source-a", 0)
+        var played = 0
+        compose.setContent { iCinemaTheme { Box(Modifier.width(360.dp)) {
+            EpisodePreview(listOf(EpisodeItemUi(target, "第1集", isDownloaded = downloaded)), target.id,
+                { played++ }, {})
+        } } }
+        compose.onNodeWithContentDescription("第1集已下载").assertDoesNotExist()
+        compose.runOnIdle { downloaded = true }
+        compose.onNodeWithContentDescription("第1集已下载", useUnmergedTree = true).assertExists()
+        compose.onNodeWithContentDescription("播放第1集").assertIsSelected().performClick()
+        compose.runOnIdle { assertEquals(1, played); downloaded = false }
+        compose.onNodeWithContentDescription("第1集已下载", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("播放第1集").assertIsSelected()
+    }
+
+    @Test fun batchSelectionClearsOnSourceChangeAndProgressOnlyRemovesUnavailableChoices() {
+        var source by mutableStateOf("source-a")
+        var states by mutableStateOf(emptyMap<Int, EpisodeDownloadState>())
+        val submitted = mutableListOf<List<PlayableEpisode>>()
+        var plays = 0
+        compose.setContent { iCinemaTheme { Box(Modifier.width(360.dp)) {
+            DetailPlaybackSection(42, source, playableEpisodes(4), 0, null, EpisodeBrowseState(), {},
+                { plays++ }, { _, _ -> }, {}, {}, downloadStates = states, onDownloadBatch = submitted::add)
+        } } }
+        compose.onNodeWithText("批量下载").performClick()
+        compose.onNodeWithContentDescription("选择第2集").performClick()
+        compose.onNodeWithContentDescription("选择第3集").performClick()
+        compose.runOnIdle { states = mapOf(0 to EpisodeDownloadState.DOWNLOADING) }
+        compose.onNodeWithText("下载已选 2 集").assertIsEnabled()
+        compose.runOnIdle { states = mapOf(1 to EpisodeDownloadState.DOWNLOADED) }
+        compose.onNodeWithText("下载已选 1 集").assertIsEnabled()
+        compose.onNodeWithContentDescription("选择第3集").assertIsOn()
+        compose.runOnIdle { source = "source-b" }
+        compose.onNodeWithContentDescription("关闭批量下载").assertDoesNotExist()
+        compose.onNodeWithText("批量下载").performClick()
+        compose.onNodeWithText("下载已选 0 集").assertIsNotEnabled()
+        compose.onNodeWithText("全选未下载").performClick()
+        compose.onNodeWithText("清空选择").performClick()
+        compose.onNodeWithText("下载已选 0 集").assertIsNotEnabled()
+        compose.runOnIdle { assertTrue(submitted.isEmpty()); assertEquals(0, plays) }
+    }
+
+    @Test fun batchLongTitlesAndSubmitRemainReachableInShortWindowAtDoubleFont() {
+        val title = "特别篇：穿越漫长旅途之后仍然完整显示的故事标题"
+        val episodes = listOf(PlayableEpisode(0, title, "https://example.test/0.m3u8", true),
+            PlayableEpisode(1, "网页剧集", "https://example.test/1.html", false))
+        compose.setContent {
+            val density = LocalDensity.current
+            val shortScreen = Configuration(LocalConfiguration.current).apply { screenHeightDp = 320; screenWidthDp = 320 }
+            CompositionLocalProvider(LocalDensity provides Density(density.density, 2f), LocalConfiguration provides shortScreen) {
+                iCinemaTheme { BatchDownloadSheet("测试长剧名", "线路一", episodes, emptyMap(), false, {}, {}) }
+            }
+        }
+        onView(isRoot()).inRoot(isDialog()).check { root, _ ->
+            val window = (root as ViewGroup).descendants.filterIsInstance<DialogWindowProvider>().single().window
+            window.setLayout(window.attributes.width, (320 * root.resources.displayMetrics.density).toInt())
+        }
+        val choice = compose.onNodeWithContentDescription("选择$title").performScrollTo().assertIsDisplayed()
+        val visibleHeight = choice.fetchSemanticsNode().boundsInRoot.height
+        assertTrue("The list must leave a visible 48dp selection area, got $visibleHeight px",
+            visibleHeight >= with(compose.density) { 48.dp.toPx() })
+        choice.performClick()
+        compose.onNodeWithText("下载已选 1 集").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithContentDescription("选择网页剧集").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithTag("batch-episode-list").performScrollToIndex(0)
+        compose.onNodeWithContentDescription("关闭批量下载").assertIsDisplayed()
     }
 
     private fun enterKeyboardMode() {
@@ -78,7 +168,7 @@ class DetailUiTest {
         compose.onNodeWithText("回到续看").assertIsDisplayed()
         compose.onNodeWithText("末集").performClick()
         compose.onNodeWithContentDescription("播放第100集").assertIsDisplayed()
-        compose.onNodeWithText("第81集–第100集").assertIsSelected()
+        compose.onNodeWithText("81–100").assertIsSelected()
         val end = compose.runOnIdle { browse }
         compose.runOnIdle { open = false }
         compose.runOnIdle { open = true }
@@ -87,7 +177,7 @@ class DetailUiTest {
     }
 
     @OptIn(ExperimentalTestApi::class)
-    @Test fun explicitRangeSurvivesTheFirstRowSharedWithAnotherRange() {
+    @Test fun explicitRangeKeepsEpisodeBoundariesAfterNavigation() {
         val entries = items(100)
         var browse by mutableStateOf(EpisodeBrowseState())
         compose.setContent { iCinemaTheme { Box(Modifier.width(360.dp).height(480.dp)) {
@@ -95,9 +185,11 @@ class DetailUiTest {
         } } }
         compose.waitUntilExactlyOneExists(hasTestTag("episode-list"), timeoutMillis = 5_000)
         compose.onNodeWithTag("episode-list").performScrollToIndex(0)
-        compose.onNodeWithText("第21集–第40集").performClick().assertIsSelected()
+        compose.onNodeWithText("21–40").performClick().assertIsSelected()
         compose.onNodeWithContentDescription("播放第21集").assertIsDisplayed()
-        compose.runOnIdle { assertEquals(entries[18].id, browse.firstVisibleItemId) }
+        compose.onNodeWithContentDescription("播放第20集").assertIsNotDisplayed()
+        compose.onNodeWithContentDescription("播放第41集").assertIsNotDisplayed()
+        compose.runOnIdle { assertEquals(entries[20].id, browse.firstVisibleItemId) }
     }
 
     @Test fun shortPickerReopensAtTheSamePartialNavigationOffset() {
@@ -219,7 +311,7 @@ class DetailUiTest {
         compose.onNodeWithContentDescription("关闭选集").assertIsFocused()
         compose.runOnIdle { entries = entries.take(3) }
         compose.onNodeWithContentDescription("关闭选集").assertIsFocused().performClick()
-        compose.onNode(isFocused() and hasAnyDescendant(hasText("选集"))).assertIsFocused()
+        compose.onNodeWithText("选集").assertIsFocused()
         compose.runOnIdle { assertEquals(0, downloads) }
     }
 
@@ -233,7 +325,7 @@ class DetailUiTest {
         compose.onNodeWithContentDescription("第1集更多").performClick()
         compose.runOnIdle { entries = entries.drop(1).take(3) }
         compose.onNodeWithText("关闭").assertDoesNotExist()
-        compose.onNode(isFocused() and hasAnyDescendant(hasText("选集"))).assertIsFocused()
+        compose.onNodeWithText("选集").assertIsFocused()
     }
 
     @Test fun heroKeepsSynopsisPositionStableWithAndWithoutRealHistory() {

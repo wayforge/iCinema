@@ -70,6 +70,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -316,6 +317,59 @@ class PlaybackDownloadIsolationTest {
         assertEquals("second", awaitTerminalTask().sourceKey)
         assertEquals("first", detail.uiState.value.selectedPlaySource)
         assertEquals(null, cast.media.value)
+    }
+
+    @Test
+    fun batchRejectsStaleSnapshotsAndTracksCompletionRepairAndDeletion() = runBlocking {
+        val series = video.copy(playFrom = "first\$\$\$second",
+            playUrl = "First\$$ORIGIN\$\$\$Second\$$ORIGIN")
+        val detail = onMain { own(DetailViewModel(FixtureDetailBizPort(series), DetailReducer(), cast, gateway, downloads, sessions, network, markerStore())) }
+        loadDetail(detail)
+        val first = series.playSources[0].episodes
+        val second = series.playSources[1].episodes
+        onMain {
+            detail.handleIntent(DetailContract.UiIntent.SelectPlaySource("second"))
+            for (intent in listOf(
+                DetailContract.UiIntent.DownloadEpisodes(video.id, "first", first),
+                DetailContract.UiIntent.DownloadEpisodes(43, "second", second),
+                DetailContract.UiIntent.DownloadEpisodes(video.id, "second", listOf(second.single().copy(url = "$ORIGIN?stale=1"))),
+                DetailContract.UiIntent.DownloadEpisodes(video.id, "second", listOf(second.single().copy(isHls = false))),
+                DetailContract.UiIntent.DownloadEpisodes(video.id, "second", emptyList())
+            )) detail.handleIntent(intent)
+            assertFalse(detail.uiState.value.isBatchSubmitting)
+        }
+        assertTrue(dao.getAll().isEmpty())
+        onMain {
+            val intent = DetailContract.UiIntent.DownloadEpisodes(video.id, "second", second)
+            detail.handleIntent(intent)
+            detail.handleIntent(intent)
+        }
+        val completed = awaitTerminalTask()
+        assertEquals(DownloadTask.STATUS_COMPLETED, completed.status)
+        assertEquals("second", completed.sourceKey)
+        withTimeout(TIMEOUT_MS) { detail.uiState.first { state ->
+            !state.isBatchSubmitting && state.downloadTasks.singleOrNull()?.isFullyDownloaded == true
+        } }
+        assertEquals("second", detail.uiState.value.selectedPlaySource)
+        assertEquals(0, detail.uiState.value.selectedEpisode)
+        assertNull(cast.media.value)
+        assertNull(ingest.activeRoot())
+        val requests = fixture.totalRequests.get()
+        onMain { detail.handleIntent(DetailContract.UiIntent.DownloadEpisodes(video.id, "second", second)) }
+        withTimeout(TIMEOUT_MS) { detail.uiState.first { !it.isBatchSubmitting } }
+        assertEquals(requests, fixture.totalRequests.get())
+        onMain {
+            detail.handleIntent(DetailContract.UiIntent.ClearVideo)
+            detail.handleIntent(DetailContract.UiIntent.LoadVideo(video.id))
+        }
+        withTimeout(TIMEOUT_MS) { detail.uiState.first { it.video != null } }
+        assertTrue("Recreating detail must retain completed downloads without a new Room emission",
+            detail.uiState.value.downloadTasks.single().isFullyDownloaded)
+        downloads.markOfflineCopyMissing(completed.id)
+        withTimeout(TIMEOUT_MS) { detail.uiState.first { it.downloadTasks.singleOrNull()?.needsRepair == true } }
+        downloads.deleteTask(completed.id)
+        withTimeout(TIMEOUT_MS) { detail.uiState.first { it.downloadTasks.isEmpty() } }
+        Unit
     }
 
     @Test
